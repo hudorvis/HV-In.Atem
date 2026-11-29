@@ -6,6 +6,8 @@ workflows:
     integrations:
       app_store_connect: "In.Sync"
     environment:
+      vars:
+        APP_STORE_APPLE_ID: '6840537137'
       xcode: latest
       ios_signing:
         distribution_type: app_store
@@ -15,6 +17,12 @@ workflows:
         script: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
+      - name: Set TestFlight build number
+        script: |
+          set -euo pipefail
+          latest=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID")
+          next=$(( ${latest:-0} + 1 ))
+          plutil -replace CFBundleVersion -string "$next" Info.plist
       - name: Apply signing profiles
         script: xcode-project use-profiles
       - name: Build signed IPA
@@ -22,3 +30,8 @@ workflows:
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
