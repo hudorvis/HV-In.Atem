@@ -41,7 +41,7 @@ import Foundation
         precondition(bank.rateCommand(bank: 2, frames: 256) == nil)
 
         mixer.read("TrSS", [2, 0, 1, 4, 1])
-        mixer.read("TStP", Bytes(repeating: 0, count: 10) + [0, 5, 0, 45, 0, 20, 0, 5])
+        mixer.read("TStP", [2] + Bytes(repeating: 0, count: 9) + [0, 5, 0, 45, 0, 20, 0, 5])
         guard let sting = mixer.banks[2] else { fatalError("Missing stinger settings") }
         precondition(sting.transitionRate == 50 && sting.rateRange?.lowerBound == 30)
         let updated = sting.rateCommand(bank: 2, frames: 65)
