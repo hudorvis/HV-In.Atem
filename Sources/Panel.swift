@@ -119,21 +119,67 @@ struct Panel: View {
     }
     private var connection: some View {
         NavigationStack {
-            Form {
-                Section("ATEM switcher") {
-                    TextField("IP address or hostname", text: $draft).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    Button("Connect") {
-                        host = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        session.connect(host)
-                        picker = false
-                    }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if session.status != "Disconnected" { Button("Disconnect") { session.close(); picker = false } }
+            List {
+                if !host.isEmpty {
+                    Section(session.ready ? "Connected Switcher" : "Saved Address") {
+                        if session.ready {
+                            HStack {
+                                Text(mixer.name.isEmpty ? host : mixer.name)
+                                Spacer()
+                                Image(systemName: "checkmark").accessibilityHidden(true)
+                            }
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityAddTraits(.isSelected)
+                        } else {
+                            Button(host) { connect(to: host) }
+                        }
+                    }
                 }
-                Toggle("Keep Screen Awake", isOn: $awake)
-                Section { Text("In.Atem v26.11.29.01").font(.caption) }
-            }.navigationTitle("ATEM Switchers").toolbar { Button("Done") { picker = false } }
-        }.presentationDetents([.medium, .large])
+
+                Section {
+                    if !session.ready && session.status != "Disconnected" {
+                        Text(session.status).foregroundStyle(.secondary)
+                    }
+                    Toggle("Keep Screen Awake", isOn: $awake)
+                    if session.status != "Disconnected" {
+                        Button("Disconnect", role: .destructive) {
+                            session.close()
+                            picker = false
+                        }
+                    }
+                }
+
+                Section("Manual Connection") {
+                    TextField("IP address or hostname", text: $draft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .submitLabel(.go)
+                        .onSubmit { connect(to: draft) }
+                    Button("Connect") { connect(to: draft) }
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("ATEM Switchers")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { picker = false }
+                }
+            }
+        }
+        .presentationDetents([.large])
     }
+
+    private func connect(to address: String) {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        host = trimmed
+        session.connect(trimmed)
+        picker = false
+    }
+
     @ViewBuilder private func switcher(wide: Bool, columns: Int) -> some View {
         if mixer.banks.count > 1 {
             Picker("Mix effects", selection: $bank) { ForEach(mixer.banks.keys.sorted(), id: \.self) { Text("M/E \($0 + 1)").tag($0) } }.pickerStyle(.segmented)
