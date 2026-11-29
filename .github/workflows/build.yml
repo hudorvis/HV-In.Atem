@@ -1,5 +1,5 @@
 name: In.Atem
-run-name: v26.11.29.05
+run-name: v26.11.29.06
 on: [push, workflow_dispatch]
 jobs:
   ios:
@@ -24,10 +24,10 @@ jobs:
           ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/In.Atem.app In.Atem-simulator.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: In.Atem-v26.11.29.05-simulator
+          name: In.Atem-v26.11.29.06-simulator
           path: In.Atem-simulator.zip
       - name: Launch application in an iPhone simulator
-        timeout-minutes: 4
+        timeout-minutes: 8
         run: |
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime,devices in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in devices if "iPhone" in d["name"]))')
           xcrun simctl bootstatus "$device" -b

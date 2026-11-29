@@ -37,6 +37,9 @@ struct Panel: View {
     @State private var page = "Switcher"
     @State private var bank = 0
     @State private var draft = ""
+    @State private var showRateEditor = false
+    @State private var rateDraft = ""
+    @State private var editingRateStyle: TransitionStyle?
     @State private var automaticEndpoint: NWEndpoint?
     @Environment(\.scenePhase) private var phase
     private var mixer: Mixer { session.mixer }
@@ -55,7 +58,6 @@ struct Panel: View {
     private var selected: String { (mainPages + additionalPages).contains(page) ? page : "Switcher" }
     var body: some View {
         GeometryReader { geo in
-            let wide = geo.size.width >= 760 && geo.size.height >= 500
             let landscape = geo.size.width > geo.size.height
             let isPhone = UIDevice.current.userInterfaceIdiom == .phone
             let columns = isPhone ? (landscape ? 12 : 6) : (landscape ? 8 : 4)
@@ -68,7 +70,7 @@ struct Panel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if selected == "Switcher" {
-                            switcher(wide: wide, columns: columns, stretchKeys: isPhone)
+                            switcher(columns: columns, stretchKeys: isPhone)
                         } else {
                             Functions(page: selected, session: session)
                         }
@@ -89,6 +91,20 @@ struct Panel: View {
         }
         .buttonStyle(.plain).background(Color(white: 0.035).ignoresSafeArea())
         .sheet(isPresented: $picker) { connection }
+        .alert("Transition Rate", isPresented: $showRateEditor) {
+            TextField("Frames", text: $rateDraft).keyboardType(.numberPad)
+            Button("Cancel", role: .cancel) {}
+            Button("Apply") {
+                if let command = editedRateCommand {
+                    session.command(command.tag, command.payload)
+                }
+            }
+            .disabled(editedRateCommand == nil)
+        } message: {
+            if let range = me.rateRange {
+                Text("Enter the number of frames (\(range.lowerBound)–\(range.upperBound)).")
+            }
+        }
         .onChange(of: awake, initial: true) { _, value in UIApplication.shared.isIdleTimerDisabled = value && phase == .active }
         .onChange(of: phase) { _, value in
             UIApplication.shared.isIdleTimerDisabled = awake && value == .active
@@ -234,13 +250,16 @@ struct Panel: View {
         picker = false
     }
 
-    @ViewBuilder private func switcher(wide: Bool, columns: Int, stretchKeys: Bool) -> some View {
+    @ViewBuilder private func switcher(columns: Int, stretchKeys: Bool) -> some View {
         bus("Program", program: true, columns: columns, stretchKeys: stretchKeys)
         bus("Preview", program: false, columns: columns, stretchKeys: stretchKeys)
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 12) { transitions(vertical: wide); dsk }
-            VStack(alignment: .leading) { transitions(vertical: false); dsk }
-        }.disabled(!session.ready)
+        Group {
+            nextTransition
+            transitionStyle
+            transitions
+            dsk
+        }
+        .disabled(!session.ready)
     }
     private func bus(_ title: String, program: Bool, columns: Int, stretchKeys: Bool) -> some View {
         let live = mixer.inputs.keys.filter { Int(mixer.inputs[$0]?.buses ?? 0) & (1 << bank) != 0 }.sorted()
@@ -261,50 +280,114 @@ struct Panel: View {
     private func key(_ title: String, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
         Cap(title: title, colour: lit ?? Color(white: 0.88), action: action).frame(width: 46, height: 46)
     }
-    private func transitions(vertical: Bool) -> some View {
-        HStack {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Next Transition").font(.caption)
-            HStack(spacing: 3) {
-                ForEach(0...me.keys, id: \.self) { k in
-                    key(k == 0 ? "BKGD" : "KEY \(k)", lit: me.layers & (1 << k) == 0 ? nil : .yellow) {
-                        let value = me.layers ^ (1 << k)
-                        if value != 0 { session.command("CTTp", [2,index,0,UInt8(value)]) }
+    private func transitionBox<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            content()
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private var nextTransition: some View {
+        transitionBox("Next Transition") {
+            HStack(alignment: .bottom, spacing: 5) {
+                layerKey(0)
+                ForEach(1...4, id: \.self) { number in
+                    let keyIndex = number - 1
+                    let onAir = me.keyOnAir[keyIndex] ?? false
+                    VStack(spacing: 5) {
+                        transitionKey("On Air", lit: onAir ? .red : nil) {
+                            session.command("CKOn", [index, UInt8(keyIndex), onAir ? 0 : 1, 0])
+                        }
+                        .accessibilityLabel("Key \(number) On Air")
+                        .accessibilityValue(onAir ? "On" : "Off")
+                        .disabled(number > me.keys || me.keyOnAir[keyIndex] == nil)
+                        layerKey(number)
                     }
                 }
             }
-            Text("Transition Style").font(.caption)
-            HStack(spacing: 3) {
-                ForEach(0..<4) { k in
-                    key(["MIX","DIP","WIPE","DVE"][k], lit: me.style == k ? .yellow : nil) { session.command("CTTp", [1,index,UInt8(k),0]) }
+        }
+    }
+
+    private func layerKey(_ number: Int) -> some View {
+        let mask = 1 << number
+        let selected = me.layers & mask != 0
+        return transitionKey(number == 0 ? "BKGD" : "Key \(number)", lit: selected ? .yellow : nil) {
+            let layers = me.layers ^ mask
+            if layers != 0 { session.command("CTTp", [2, index, 0, UInt8(layers)]) }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(number > me.keys)
+    }
+
+    private var transitionStyle: some View {
+        transitionBox("Transition Style") {
+            HStack(spacing: 5) {
+                ForEach(TransitionStyle.allCases, id: \.self) { style in
+                    transitionKey(style.title, lit: style == me.style ? .yellow : nil) {
+                        session.command("CTTp", [1, index, style.rawValue, 0])
+                    }
+                    .accessibilityAddTraits(style == me.style ? .isSelected : [])
+                    .disabled(!supports(style))
                 }
             }
-            HStack(spacing: 3) {
-                key("CUT") { session.command("DCut", [index,0,0,0]) }
-                key("AUTO") { session.command("DAut", [index,0,0,0]) }
-                if me.style == 0 {
-                    Menu("\(me.mixRate) frames") {
-                        ForEach([5,10,12,15,20,25,30,50,60], id: \.self) { rate in
-                            Button("\(rate) frames") { session.command("CTMx", [index,UInt8(rate),0,0]) }
-                        }
-                    }.font(.caption).padding(.leading, 6)
+        }
+    }
+
+    private func supports(_ style: TransitionStyle) -> Bool {
+        switch style {
+        case .mix, .dip, .wipe: true
+        case .dve: me.rates[style] != nil
+        case .sting: me.stingerTiming != nil
+        }
+    }
+
+    private func transitionKey(_ title: String, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
+        Cap(title: title, colour: lit ?? Color(white: 0.88), action: action)
+            .frame(maxWidth: 56, maxHeight: 56)
+            .frame(maxWidth: .infinity)
+    }
+
+    private var editedRateCommand: (tag: String, payload: Bytes)? {
+        guard session.ready, editingRateStyle == me.style, let frames = Int(rateDraft) else { return nil }
+        return me.rateCommand(bank: index, frames: frames)
+    }
+
+    private var transitions: some View {
+        transitionBox("Transitions") {
+            HStack(spacing: 5) {
+                transitionKey("Prev Trans", lit: me.previewTransition ? .yellow : nil) {
+                    session.command("CTPr", [index, me.previewTransition ? 0 : 1, 0, 0])
                 }
+                .accessibilityValue(me.previewTransition ? "On" : "Off")
+                transitionKey("Cut") { session.command("DCut", [index, 0, 0, 0]) }
+                transitionKey("Auto") { session.command("DAut", [index, 0, 0, 0]) }
+                Button {
+                    editingRateStyle = me.style
+                    rateDraft = me.transitionRate.map { String($0) } ?? ""
+                    showRateEditor = true
+                } label: {
+                    VStack(spacing: 3) {
+                        Text("Trans Rate").font(.caption)
+                        Text(me.transitionRate.map { "\($0) frames" } ?? "—").monospacedDigit()
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color(white: 0.19), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .disabled(me.rateRange == nil)
             }
-            if !vertical { Text("T-Bar").font(.caption); bar.frame(width: 195) }
-        }
-        if vertical {
-            VStack {
-                Text("T-Bar").font(.caption)
-                bar.frame(width: 148).rotationEffect(.degrees(-90)).frame(width: 38, height: 148)
+            Text("T-Bar").font(.caption)
+            TransitionBar(position: me.position) { position in
+                session.command("CTPs", [index, 0] + wordBytes(position))
             }
+            .id(bank)
+            .disabled(me.style == .sting)
         }
-        }.padding(8).background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 6))
     }
-    private var bar: some View {
-        Slider(value: Binding(get: { Double(me.position) }, set: { pos in
-            session.command("CTPs", [index,0] + wordBytes(Int(pos)))
-        }), in: 0...10000).accessibilityLabel("Transition position")
-    }
+
     private var dsk: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(mixer.dsks.keys.sorted(), id: \.self) { id in
@@ -317,5 +400,44 @@ struct Panel: View {
                 }
             }
         }.padding(8)
+    }
+}
+
+private struct TransitionBar: View {
+    let position: Int
+    let send: (Int) -> Void
+    @State private var dragged: Int?
+    @State private var lastSent: Int?
+    @State private var lastSendTime = 0.0
+
+    var body: some View {
+        Slider(value: Binding(
+            get: { Double(dragged ?? min(position, 10000)) },
+            set: { value in
+                let target = Int(value.rounded())
+                if dragged == nil {
+                    send(target)
+                } else {
+                    dragged = target
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if target != lastSent && now - lastSendTime >= 1.0 / 30 {
+                        send(target)
+                        lastSent = target
+                        lastSendTime = now
+                    }
+                }
+            }
+        ), in: 0...10000, onEditingChanged: { editing in
+            if editing {
+                dragged = min(position, 10000)
+                lastSent = dragged
+                lastSendTime = 0
+            } else {
+                if let dragged, dragged != lastSent { send(dragged) }
+                dragged = nil
+            }
+        })
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("T-Bar")
     }
 }

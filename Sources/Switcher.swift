@@ -15,9 +15,75 @@ struct Input {
     var routes: UInt8
     var isExternal = false
 }
+enum TransitionStyle: UInt8, CaseIterable {
+    case mix = 0, dip = 1, wipe = 2, sting = 4, dve = 3
+
+    var title: String {
+        switch self {
+        case .mix: "Mix"
+        case .dip: "Dip"
+        case .wipe: "Wipe"
+        case .sting: "Sting"
+        case .dve: "DVE"
+        }
+    }
+
+    var ratePacket: String {
+        switch self {
+        case .mix: "TMxP"
+        case .dip: "TDpP"
+        case .wipe: "TWpP"
+        case .sting: "TStP"
+        case .dve: "TDvP"
+        }
+    }
+}
+
+struct StingerTiming {
+    var preroll: Int
+    var clipDuration: Int
+    var triggerPoint: Int
+    var mixRate: Int
+
+    var totalFrames: Int { preroll + clipDuration }
+    var allowedFrames: ClosedRange<Int> {
+        (preroll + min(Int(UInt16.max), max(1, triggerPoint + mixRate)))...(preroll + Int(UInt16.max))
+    }
+}
+
 struct Bank {
-    var program = -1, preview = -1, style = 0, layers = 1, position = 0, keys = 0
-    var mixRate = 25
+    var program = -1, preview = -1, layers = 1, position = 0, keys = 0
+    var style: TransitionStyle = .mix
+    var keyOnAir: [Int: Bool] = [:]
+    var previewTransition = false
+    var rates: [TransitionStyle: Int] = [:]
+    var stingerTiming: StingerTiming?
+
+    var transitionRate: Int? {
+        style == .sting ? stingerTiming?.totalFrames : rates[style]
+    }
+
+    var rateRange: ClosedRange<Int>? {
+        style == .sting ? stingerTiming?.allowedFrames : 1...255
+    }
+
+    func rateCommand(bank: UInt8, frames: Int) -> (tag: String, payload: Bytes)? {
+        guard let rateRange, rateRange.contains(frames) else { return nil }
+        switch style {
+        case .mix:
+            return ("CTMx", [bank, UInt8(frames), 0, 0])
+        case .dip:
+            return ("CTDp", [1, bank, UInt8(frames), 0, 0, 0, 0, 0])
+        case .wipe, .dve:
+            let payload: Bytes = [0, 1, bank, UInt8(frames)] + Bytes(repeating: 0, count: 16)
+            return (style == .wipe ? "CTWp" : "CTDv", payload)
+        case .sting:
+            guard let stingerTiming else { return nil }
+            let payload: Bytes = [0, 0x40, bank] + Bytes(repeating: 0, count: 11)
+                + wordBytes(frames - stingerTiming.preroll) + Bytes(repeating: 0, count: 4)
+            return ("CTSt", payload)
+        }
+    }
 }
 struct DSK { var tie = false, air = false }
 struct AudioChannel {
@@ -48,10 +114,20 @@ struct Mixer {
         case "PrgI" where b.count >= 4: banks[i, default: Bank()].program = b.word(2)
         case "PrvI" where b.count >= 4: banks[i, default: Bank()].preview = b.word(2)
         case "TrSS" where b.count >= 5:
-            banks[i, default: Bank()].style = Int(b[3])
+            banks[i, default: Bank()].style = TransitionStyle(rawValue: b[3]) ?? .mix
             banks[i, default: Bank()].layers = Int(b[4])
         case "TrPs" where b.count >= 6: banks[i, default: Bank()].position = b.word(4)
-        case "TMxP" where b.count >= 2: banks[i, default: Bank()].mixRate = Int(b[1])
+        case "KeOn" where b.count >= 3 && b[1] < 4:
+            banks[i, default: Bank()].keyOnAir[Int(b[1])] = b[2] != 0
+        case "TrPr" where b.count >= 2:
+            banks[i, default: Bank()].previewTransition = b[1] != 0
+        case "TMxP", "TDpP", "TWpP", "TDvP":
+            if b.count >= 2, let style = TransitionStyle.allCases.first(where: { $0.ratePacket == tag }) {
+                banks[i, default: Bank()].rates[style] = Int(b[1])
+            }
+        case "TStP" where b.count >= 18:
+            banks[i, default: Bank()].stingerTiming = StingerTiming(
+                preroll: b.word(10), clipDuration: b.word(12), triggerPoint: b.word(14), mixRate: b.word(16))
         case "DskP" where b.count >= 2: dsks[i, default: DSK()].tie = b[1] != 0
         case "DskS" where b.count >= 2: dsks[i, default: DSK()].air = b[1] != 0
         case "AuxS" where b.count >= 4: aux[i] = b.word(2)

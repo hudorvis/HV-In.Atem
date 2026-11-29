@@ -3,6 +3,7 @@ import Foundation
 // The companion Python fixture runs on loopback on the CI runner.
 @main enum SessionSmoke {
     static func main() {
+        verifyTransitionPackets()
         let session = Session()
         session.connect("127.0.0.1")
         var sent = false
@@ -25,4 +26,28 @@ import Foundation
         }
         fatalError("No switcher feedback: \(session.status)")
     }
+    private static func verifyTransitionPackets() {
+        var mixer = Mixer()
+        mixer.read("KeOn", [2, 3, 1])
+        mixer.read("TrPr", [2, 1])
+        mixer.read("TrSS", [2, 0, 1, 2, 0x11])
+        mixer.read("TWpP", [2, 50])
+        guard let bank = mixer.banks[2] else { fatalError("Missing M/E bank") }
+        precondition(bank.keyOnAir[3] == true && bank.previewTransition && bank.layers == 0x11)
+        precondition(bank.style == .wipe && bank.transitionRate == 50)
+        let wipe = bank.rateCommand(bank: 2, frames: 60)
+        precondition(wipe?.tag == "CTWp" && wipe?.payload.count == 20)
+        precondition(wipe.map { Array($0.payload.prefix(4)) } == [0, 1, 2, 60])
+        precondition(bank.rateCommand(bank: 2, frames: 256) == nil)
+
+        mixer.read("TrSS", [2, 0, 1, 4, 1])
+        mixer.read("TStP", Bytes(repeating: 0, count: 10) + [0, 5, 0, 45, 0, 20, 0, 5])
+        guard let sting = mixer.banks[2] else { fatalError("Missing stinger settings") }
+        precondition(sting.transitionRate == 50 && sting.rateRange?.lowerBound == 30)
+        let updated = sting.rateCommand(bank: 2, frames: 65)
+        precondition(updated?.tag == "CTSt" && updated?.payload.count == 20)
+        precondition(updated?.payload.word(0) == 0x40 && updated?.payload.word(14) == 60)
+        print("Transition state and rate packets passed")
+    }
+
 }
