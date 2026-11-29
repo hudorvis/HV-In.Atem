@@ -56,6 +56,8 @@ struct Bank {
     var style: TransitionStyle = .mix
     var keyOnAir: [Int: Bool] = [:]
     var previewTransition = false
+    private(set) var autoTransitionActive = false
+    private(set) var tBarReversed = false
     var rates: [TransitionStyle: Int] = [:]
     var stingerTiming: StingerTiming?
 
@@ -64,7 +66,35 @@ struct Bank {
     }
 
     var rateRange: ClosedRange<Int>? {
-        style == .sting ? stingerTiming?.allowedFrames : 1...255
+        style == .sting ? stingerTiming?.allowedFrames : 1...250
+    }
+
+    func protocolPosition(for displayPosition: Int) -> Int {
+        tBarReversed ? 10000 - displayPosition : displayPosition
+    }
+
+    var displayedPosition: Int {
+        tBarReversed ? 10000 - position : position
+    }
+
+    mutating func updatePosition(active: Bool, remainingFrames: Int, handle: Int) {
+        let bounded = min(10000, handle)
+        if active {
+            autoTransitionActive = autoTransitionActive || remainingFrames > 0
+            if autoTransitionActive, bounded == 0, let rate = transitionRate, rate > remainingFrames {
+                position = max(position, (rate - remainingFrames) * 10000 / rate)
+            } else {
+                position = bounded
+            }
+        } else {
+            if autoTransitionActive || (position == 10000 && bounded == 0) {
+                tBarReversed.toggle()
+                position = 0
+            } else {
+                position = bounded
+            }
+            autoTransitionActive = false
+        }
     }
 
     func rateCommand(bank: UInt8, frames: Int) -> (tag: String, payload: Bytes)? {
@@ -116,7 +146,8 @@ struct Mixer {
         case "TrSS" where b.count >= 5:
             banks[i, default: Bank()].style = TransitionStyle(rawValue: b[3]) ?? .mix
             banks[i, default: Bank()].layers = Int(b[4])
-        case "TrPs" where b.count >= 6: banks[i, default: Bank()].position = b.word(4)
+        case "TrPs" where b.count >= 6:
+            banks[i, default: Bank()].updatePosition(active: b[1] != 0, remainingFrames: Int(b[2]), handle: b.word(4))
         case "KeOn" where b.count >= 3 && b[1] < 4:
             banks[i, default: Bank()].keyOnAir[Int(b[1])] = b[2] != 0
         case "TrPr" where b.count >= 2:

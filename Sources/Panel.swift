@@ -363,7 +363,9 @@ struct Panel: View {
                 }
                 .accessibilityValue(me.previewTransition ? "On" : "Off")
                 transitionKey("Cut") { session.command("DCut", [index, 0, 0, 0]) }
-                transitionKey("Auto") { session.command("DAut", [index, 0, 0, 0]) }
+                transitionKey("Auto", lit: me.autoTransitionActive ? .red : nil) {
+                    session.command("DAut", [index, 0, 0, 0])
+                }
                 Button {
                     editingRateStyle = me.style
                     rateDraft = me.transitionRate.map { String($0) } ?? ""
@@ -380,11 +382,12 @@ struct Panel: View {
                 .disabled(me.rateRange == nil)
             }
             Text("T-Bar").font(.caption)
-            TransitionBar(position: me.position) { position in
+            TransitionBar(position: me.displayedPosition) { displayPosition in
+                let position = me.protocolPosition(for: displayPosition)
                 session.command("CTPs", [index, 0] + wordBytes(position))
             }
             .id(bank)
-            .disabled(me.style == .sting)
+            .disabled(me.style == .sting || me.autoTransitionActive)
         }
     }
 
@@ -409,8 +412,10 @@ private struct TransitionBar: View {
     @State private var dragged: Int?
     @State private var lastSent: Int?
     @State private var lastSendTime = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
 
-    var body: some View {
+    private var slider: some View {
         Slider(value: Binding(
             get: { Double(dragged ?? min(position, 10000)) },
             set: { value in
@@ -437,7 +442,35 @@ private struct TransitionBar: View {
                 dragged = nil
             }
         })
-        .frame(maxWidth: .infinity)
         .accessibilityLabel("T-Bar")
+    }
+
+    var body: some View {
+        slider
+            .opacity(0.02)
+            .frame(height: 44)
+            .overlay {
+                GeometryReader { geometry in
+                    let thumb: CGFloat = 24
+                    let travel = max(0, geometry.size.width - thumb)
+                    let fraction = CGFloat(dragged ?? position) / 10000
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(white: 0.28))
+                            .frame(height: 5)
+                            .padding(.horizontal, thumb / 2)
+                        Circle()
+                            .fill(Color(white: 0.9))
+                            .frame(width: thumb, height: thumb)
+                            .offset(x: travel * fraction)
+                            .animation(dragged == nil && !reduceMotion ? .linear(duration: 0.055) : nil,
+                                       value: position)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                }
+                .opacity(enabled ? 1 : 0.7)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
     }
 }
