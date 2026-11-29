@@ -10,6 +10,14 @@ jobs:
         run: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
+      - name: Verify local switcher session
+        run: |
+          swiftc Sources/Switcher.swift Sources/Session.swift Tests/SessionSmoke.swift -o "$RUNNER_TEMP/session-smoke"
+          python3 Tests/switcher_fixture.py &
+          peer=$!
+          sleep 1
+          "$RUNNER_TEMP/session-smoke"
+          wait "$peer"
       - name: Build iPhone and iPad application
         run: |
           xcodebuild -quiet -project In.Atem.xcodeproj -scheme InAtem -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build

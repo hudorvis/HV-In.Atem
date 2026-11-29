@@ -139,8 +139,8 @@ struct Panel: View {
         bus("Program", program: true, columns: columns)
         bus("Preview", program: false, columns: columns)
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 12) { transitions; dsk }
-            VStack(alignment: .leading) { transitions; dsk }
+            HStack(alignment: .top, spacing: 12) { transitions(vertical: wide); dsk }
+            VStack(alignment: .leading) { transitions(vertical: false); dsk }
         }.disabled(!session.ready)
     }
     private func bus(_ title: String, program: Bool, columns: Int) -> some View {
@@ -161,7 +161,8 @@ struct Panel: View {
     private func key(_ title: String, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
         Cap(title: title, colour: lit ?? Color(white: 0.88), action: action).frame(width: 46, height: 46)
     }
-    private var transitions: some View {
+    private func transitions(vertical: Bool) -> some View {
+        HStack {
         VStack(alignment: .leading, spacing: 6) {
             Text("Next Transition").font(.caption)
             HStack(spacing: 3) {
@@ -189,9 +190,20 @@ struct Panel: View {
                     }.font(.caption).padding(.leading, 6)
                 }
             }
-            Text("T-Bar").font(.caption)
-            Slider(value: Binding(get: { Double(me.position) }, set: { pos in session.command("CTPs", [index,0] + wordBytes(Int(pos))) }), in: 0...10000).frame(width: 195).accessibilityLabel("Transition position")
+            if !vertical { Text("T-Bar").font(.caption); bar.frame(width: 195) }
+        }
+        if vertical {
+            VStack {
+                Text("T-Bar").font(.caption)
+                bar.frame(width: 148).rotationEffect(.degrees(-90)).frame(width: 38, height: 148)
+            }
+        }
         }.padding(8).background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 6))
+    }
+    private var bar: some View {
+        Slider(value: Binding(get: { Double(me.position) }, set: { pos in
+            session.command("CTPs", [index,0] + wordBytes(Int(pos)))
+        }), in: 0...10000).accessibilityLabel("Transition position")
     }
     private var dsk: some View {
         VStack(alignment: .leading, spacing: 6) {

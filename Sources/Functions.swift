@@ -34,6 +34,7 @@ struct Functions: View {
                 ForEach(m.channels.values.sorted { $0.id < $1.id }, id: \.id) { c in
                     VStack(alignment: .leading) {
                         Text(name(c.input) + (c.fairlight ? " · \(Int64(bitPattern: c.source.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }))" : ""))
+                        LevelFader(channel: c, session: session)
                         HStack {
                             ForEach(0..<3) { i in
                                 let value = c.fairlight ? 1 << i : i
@@ -101,5 +102,35 @@ struct Functions: View {
             b[44] = UInt8(value)
         } else { b[4] = UInt8(value) }
         session.command(c.fairlight ? "CFSP" : "CAMI", b)
+    }
+}
+
+private struct LevelFader: View {
+    let channel: AudioChannel
+    let session: Session
+    @State private var editing: Double?
+    private var value: Double { editing ?? min(6, max(-60, channel.gainDB)) }
+    var body: some View {
+        HStack {
+            Slider(value: Binding(get: { value }, set: { editing = $0 }), in: -60...6, step: 0.5) { Text("Channel level") } onEditingChanged: { dragging in
+                if !dragging, let gain = editing {
+                    var b = Bytes(repeating: 0, count: channel.fairlight ? 48 : 12)
+                    b.replaceSubrange(2..<4, with: wordBytes(channel.input))
+                    if channel.fairlight {
+                        b[1] = 128
+                        b.replaceSubrange(8..<16, with: channel.source)
+                        let scaled = Int(gain * 100)
+                        b.replaceSubrange(40..<44, with: wordBytes(scaled >> 16) + wordBytes(scaled))
+                    } else {
+                        b[0] = 2
+                        let raw = gain <= -60 ? 0 : min(65535, Int(pow(10, gain / 20) * 32768))
+                        b.replaceSubrange(6..<8, with: wordBytes(raw))
+                    }
+                    session.command(channel.fairlight ? "CFSP" : "CAMI", b)
+                    editing = nil
+                }
+            }
+            Text(String(format: "%.1f dB", value)).monospacedDigit().font(.caption)
+        }
     }
 }

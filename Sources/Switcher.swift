@@ -21,6 +21,7 @@ struct Bank {
 struct DSK { var tie = false, air = false }
 struct AudioChannel {
     var input: Int, source: Bytes, mode: Int, supported: Int
+    var gainDB: Double = 0
     var id: String { "\(input)-\(source)" }
     var fairlight: Bool { !source.isEmpty }
 }
@@ -62,10 +63,13 @@ struct Mixer {
         case "SSBP" where b.count >= 12:
             boxes[modern ? i * 256 + Int(b[1]) : i] = b[modern ? 2 : 1] != 0
         case "AMIP" where b.count >= 14:
-            let c = AudioChannel(input: b.word(0), source: [], mode: Int(b[8]), supported: 7)
+            var c = AudioChannel(input: b.word(0), source: [], mode: Int(b[8]), supported: 7)
+            c.gainDB = b.word(10) == 0 ? -60 : 20 * log10(Double(b.word(10)) / 32768)
             channels[c.id] = c
         case "FASP" where b.count >= 50:
-            let c = AudioChannel(input: b.word(0), source: Array(b[8..<16]), mode: Int(b[49]), supported: Int(b[48]))
+            var c = AudioChannel(input: b.word(0), source: Array(b[8..<16]), mode: Int(b[49]), supported: Int(b[48]))
+            let raw = UInt32(b.word(44)) << 16 | UInt32(b.word(46))
+            c.gainDB = Double(Int32(bitPattern: raw)) / 100
             channels[c.id] = c
         case "FASD" where b.count >= 16:
             channels.removeValue(forKey: AudioChannel(input: b.word(0), source: Array(b[8..<16]), mode: 0, supported: 0).id)
