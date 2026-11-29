@@ -13,6 +13,7 @@ struct Input {
     var name: String
     var buses: UInt8
     var routes: UInt8
+    var isExternal = false
 }
 struct Bank {
     var program = -1, preview = -1, style = 0, layers = 1, position = 0, keys = 0
@@ -41,7 +42,8 @@ struct Mixer {
         case "_pin": name = b.label(0, 40)
         case "InPr" where b.count >= 36:
             let id = b.word(0), short = b.label(22, 4)
-            inputs[id] = Input(name: short.isEmpty ? b.label(2, 20) : short, buses: b[35], routes: b[34])
+            inputs[id] = Input(name: short.isEmpty ? b.label(2, 20) : short,
+                               buses: b[35], routes: b[34], isExternal: b[32] == 0)
         case "_MeC" where b.count >= 2: banks[i, default: Bank()].keys = min(Int(b[1]), 4)
         case "PrgI" where b.count >= 4: banks[i, default: Bank()].program = b.word(2)
         case "PrvI" where b.count >= 4: banks[i, default: Bank()].preview = b.word(2)

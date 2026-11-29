@@ -13,7 +13,8 @@ targets:
         CFBundleDisplayName: In.Atem
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSLocalNetworkUsageDescription: In.Atem connects directly to your ATEM switcher on the local network.
+        NSLocalNetworkUsageDescription: In.Atem discovers and connects to ATEM switchers on your local network.
+        NSBonjourServices: ['_switcher_ctrl._udp']
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

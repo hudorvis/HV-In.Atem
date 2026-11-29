@@ -5,6 +5,7 @@ final class Session: ObservableObject {
     @Published var mixer = Mixer()
     @Published private(set) var status = "Disconnected"
     var ready: Bool { status == "Connected" }
+    var canDisconnect: Bool { link != nil }
     private var link: NWConnection?
     private var remoteID: Int?, last = 0, next = 1
     private var established = false
@@ -27,9 +28,13 @@ final class Session: ObservableObject {
         status = reason
     }
     func connect(_ host: String) {
+        guard !host.isEmpty else { close(); return }
+        connect(to: .hostPort(host: NWEndpoint.Host(host), port: 9910))
+    }
+
+    func connect(to endpoint: NWEndpoint) {
         close()
-        guard !host.isEmpty else { return }
-        let c = NWConnection(host: NWEndpoint.Host(host), port: 9910, using: .udp)
+        let c = NWConnection(to: endpoint, using: .udp)
         link = c
         status = "Connecting"
         seen = Date()

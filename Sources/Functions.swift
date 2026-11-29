@@ -31,6 +31,7 @@ struct Functions: View {
                     }
                 }
             case "Audio":
+                if m.channels.isEmpty { Text("No audio channels available.").foregroundStyle(.secondary) }
                 ForEach(m.channels.values.sorted { $0.id < $1.id }, id: \.id) { c in
                     VStack(alignment: .leading) {
                         Text(name(c.input) + (c.fairlight ? " · \(Int64(bitPattern: c.source.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }))" : ""))
@@ -48,6 +49,7 @@ struct Functions: View {
                     }.padding(8)
                 }
             case "Media":
+                if m.players.isEmpty { Text("No media players available.").foregroundStyle(.secondary) }
                 ForEach(m.players.keys.sorted(), id: \.self) { player in
                     Text("Media Player \(player + 1)").font(.caption)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 52, maximum: 72))]) {
@@ -55,6 +57,27 @@ struct Functions: View {
                             Cap(title: "Still \(slot + 1)", colour: m.players[player] == slot ? .yellow : Color(white: 0.88)) {
                                 session.command("MPSS", [3,UInt8(player),1,UInt8(slot),0,0,0,0])
                             }
+                        }
+                    }
+                }
+            case "Camera":
+                let inputs = m.inputs.keys.sorted().filter { (1..<255).contains($0) && m.inputs[$0]?.isExternal == true }
+                if inputs.isEmpty {
+                    Text("No camera inputs available.").foregroundStyle(.secondary)
+                } else {
+                    Text("Autofocus requires a compatible camera and lens.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(inputs, id: \.self) { id in
+                        HStack {
+                            Text(name(id))
+                            Spacer()
+                            Button("Autofocus") {
+                                // Lens category 0, instantaneous autofocus parameter 1, no parameters.
+                                let payload: Bytes = [UInt8(id), 0, 1] + Bytes(repeating: 0, count: 13)
+                                session.command("CCmd", payload)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Autofocus \(name(id))")
                         }
                     }
                 }

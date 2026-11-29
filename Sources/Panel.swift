@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 import UIKit
 
 @main struct InAtemApp: App {
@@ -28,6 +29,7 @@ struct Cap: View {
 
 struct Panel: View {
     @StateObject private var session = Session()
+    @StateObject private var discovery = SwitcherDiscovery()
     @AppStorage("switcherHost") private var host = ""
     @AppStorage("keepAwake") private var awake = true
     @State private var full = false
@@ -35,22 +37,22 @@ struct Panel: View {
     @State private var page = "Switcher"
     @State private var bank = 0
     @State private var draft = ""
+    @State private var automaticEndpoint: NWEndpoint?
     @Environment(\.scenePhase) private var phase
     private var mixer: Mixer { session.mixer }
     private var me: Bank { mixer.banks[bank] ?? Bank() }
     private var index: UInt8 { UInt8(bank) }
-    private var pages: [String] {
-        var names = ["Switcher"]
-        if !mixer.channels.isEmpty { names.append("Audio") }
+    private let mainPages = ["Switcher", "Media", "Audio", "Camera"]
+    private var additionalPages: [String] {
+        var names: [String] = []
         if !mixer.aux.isEmpty { names.append("Outputs") }
-        if !mixer.players.isEmpty { names.append("Media") }
         if !mixer.macros.isEmpty { names.append("Macros") }
         if !mixer.boxes.isEmpty { names.append("SuperSource") }
         if !mixer.windows.isEmpty { names.append("Multiview") }
         if mixer.streaming != nil { names.append("Streaming") }
         return names
     }
-    private var selected: String { pages.contains(page) ? page : "Switcher" }
+    private var selected: String { (mainPages + additionalPages).contains(page) ? page : "Switcher" }
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= 760 && geo.size.height >= 500
@@ -59,31 +61,25 @@ struct Panel: View {
             let columns = isPhone ? (landscape ? 12 : 6) : (landscape ? 8 : 4)
             VStack(spacing: full && landscape ? 0 : 8) {
                 if !(full && landscape) { header.opacity(full ? 0 : 1).allowsHitTesting(!full).accessibilityHidden(full) }
-                HStack(alignment: .top, spacing: 10) {
-                    if wide && !full {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(pages, id: \.self) { item in
-                                Button { page = item } label: {
-                                    Text(item).frame(maxWidth: .infinity, alignment: .leading).padding(9)
-                                }.background(selected == item ? Color(white: 0.21) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                            }
-                        }.frame(width: 137)
-                    }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if !full && !wide {
-                                Menu { ForEach(pages, id: \.self) { item in Button(item) { page = item } } } label: {
-                                    HStack { Text(selected); Spacer(); Image(systemName: "chevron.down") }.padding(10)
-                                }.background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 7))
-                            }
-                            if selected == "Switcher" {
-                                switcher(wide: wide, columns: columns, stretchKeys: isPhone)
-                            }
-                            else { Functions(page: selected, session: session) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.padding(.trailing, full && landscape ? 44 : 0)
+                if selected == "Switcher" {
+                    bankTabs
+                        .padding(.trailing, full && landscape ? 44 : 0)
                 }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if selected == "Switcher" {
+                            switcher(wide: wide, columns: columns, stretchKeys: isPhone)
+                        } else {
+                            Functions(page: selected, session: session)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.trailing, full && landscape ? 44 : 0)
             }.padding(full && landscape ? 4 : 12)
+        }
+        .overlay(alignment: .topLeading) {
+            if !full { pageMenu.padding(12) }
         }
         .overlay(alignment: .topTrailing) {
             Button { full.toggle() } label: {
@@ -102,6 +98,48 @@ struct Panel: View {
             if ready { bank = mixer.banks.keys.min() ?? 0 }
         }
     }
+    private var pageMenu: some View {
+        Menu {
+            pageItems(mainPages)
+            if !additionalPages.isEmpty {
+                Section("Switcher Tools") { pageItems(additionalPages) }
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("ATEM pages")
+        .accessibilityValue(selected)
+    }
+
+    private func pageItems(_ names: [String]) -> some View {
+        ForEach(names, id: \.self) { name in
+            Button { page = name } label: {
+                if selected == name { Label(name, systemImage: "checkmark") }
+                else { Text(name) }
+            }
+        }
+    }
+
+    private var bankTabs: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<4) { number in
+                let available = session.ready ? mixer.banks[number] != nil : number == 0
+                Button { bank = number } label: {
+                    Text("ME \(number + 1)")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(bank == number ? Color(white: 0.24) : Color(white: 0.11),
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .opacity(available ? 1 : 0.45)
+                }
+                .disabled(!available)
+                .accessibilityAddTraits(bank == number ? .isSelected : [])
+            }
+        }
+    }
+
     private func choose() { draft = host; picker = true }
     private var header: some View {
         VStack(spacing: 8) {
@@ -124,36 +162,45 @@ struct Panel: View {
     private var connection: some View {
         NavigationStack {
             List {
-                if !host.isEmpty {
-                    Section(session.ready ? "Connected Switcher" : "Saved Address") {
-                        if session.ready {
-                            HStack {
-                                Text(mixer.name.isEmpty ? host : mixer.name)
-                                Spacer()
-                                Image(systemName: "checkmark").accessibilityHidden(true)
-                            }
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityAddTraits(.isSelected)
-                        } else {
-                            Button(host) { connect(to: host) }
-                        }
-                    }
-                }
-
                 Section {
+                    Toggle("Keep Screen Awake", isOn: $awake)
+                    Button("Disconnect", role: .destructive) {
+                        session.close()
+                        automaticEndpoint = nil
+                        picker = false
+                    }
+                    .disabled(!session.canDisconnect)
                     if !session.ready && session.status != "Disconnected" {
                         Text(session.status).foregroundStyle(.secondary)
                     }
-                    Toggle("Keep Screen Awake", isOn: $awake)
-                    if session.status != "Disconnected" {
-                        Button("Disconnect", role: .destructive) {
-                            session.close()
-                            picker = false
+                }
+
+                Section("Automatic Connection") {
+                    if discovery.switchers.isEmpty {
+                        Text(discovery.status).foregroundStyle(.secondary)
+                    }
+                    ForEach(discovery.switchers) { device in
+                        Button {
+                            automaticEndpoint = device.endpoint
+                            session.connect(to: device.endpoint)
+                        } label: {
+                            HStack {
+                                Text(device.name)
+                                Spacer()
+                                if automaticEndpoint == device.endpoint && session.ready {
+                                    Image(systemName: "checkmark").accessibilityHidden(true)
+                                }
+                            }
                         }
+                        .disabled(automaticEndpoint == device.endpoint && session.canDisconnect)
                     }
                 }
 
                 Section("Manual Connection") {
+                    if automaticEndpoint == nil && session.ready {
+                        Label(mixer.name.isEmpty ? host : mixer.name, systemImage: "checkmark")
+                            .foregroundStyle(Color.accentColor)
+                    }
                     TextField("IP address or hostname", text: $draft)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -165,6 +212,8 @@ struct Panel: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .onAppear { discovery.start() }
+            .onDisappear { discovery.stop() }
             .navigationTitle("ATEM Switchers")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -180,14 +229,12 @@ struct Panel: View {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         host = trimmed
+        automaticEndpoint = nil
         session.connect(trimmed)
         picker = false
     }
 
     @ViewBuilder private func switcher(wide: Bool, columns: Int, stretchKeys: Bool) -> some View {
-        if mixer.banks.count > 1 {
-            Picker("Mix effects", selection: $bank) { ForEach(mixer.banks.keys.sorted(), id: \.self) { Text("M/E \($0 + 1)").tag($0) } }.pickerStyle(.segmented)
-        }
         bus("Program", program: true, columns: columns, stretchKeys: stretchKeys)
         bus("Preview", program: false, columns: columns, stretchKeys: stretchKeys)
         ViewThatFits(in: .horizontal) {
