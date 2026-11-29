@@ -30,8 +30,10 @@ struct Panel: View {
     @StateObject private var session = Session()
     @AppStorage("switcherHost") private var host = ""
     @AppStorage("keepAwake") private var awake = true
-    @State private var full = false, picker = false
-    @State private var page = "Switcher", bank = 0
+    @State private var full = false
+    @State private var picker = false
+    @State private var page = "Switcher"
+    @State private var bank = 0
     @State private var draft = ""
     @Environment(\.scenePhase) private var phase
     private var mixer: Mixer { session.mixer }
