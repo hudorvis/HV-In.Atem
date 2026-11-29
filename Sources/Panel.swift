@@ -55,6 +55,8 @@ struct Panel: View {
         GeometryReader { geo in
             let wide = geo.size.width >= 760 && geo.size.height >= 500
             let landscape = geo.size.width > geo.size.height
+            let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+            let columns = isPhone ? (landscape ? 12 : 6) : (landscape ? 8 : 4)
             VStack(spacing: full && landscape ? 0 : 8) {
                 if !(full && landscape) { header.opacity(full ? 0 : 1).allowsHitTesting(!full).accessibilityHidden(full) }
                 HStack(alignment: .top, spacing: 10) {
@@ -74,7 +76,9 @@ struct Panel: View {
                                     HStack { Text(selected); Spacer(); Image(systemName: "chevron.down") }.padding(10)
                                 }.background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 7))
                             }
-                            if selected == "Switcher" { switcher(wide: wide, columns: landscape ? 8 : 4) }
+                            if selected == "Switcher" {
+                                switcher(wide: wide, columns: columns, stretchKeys: isPhone)
+                            }
                             else { Functions(page: selected, session: session) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.padding(.trailing, full && landscape ? 44 : 0)
@@ -180,21 +184,22 @@ struct Panel: View {
         picker = false
     }
 
-    @ViewBuilder private func switcher(wide: Bool, columns: Int) -> some View {
+    @ViewBuilder private func switcher(wide: Bool, columns: Int, stretchKeys: Bool) -> some View {
         if mixer.banks.count > 1 {
             Picker("Mix effects", selection: $bank) { ForEach(mixer.banks.keys.sorted(), id: \.self) { Text("M/E \($0 + 1)").tag($0) } }.pickerStyle(.segmented)
         }
-        bus("Program", program: true, columns: columns)
-        bus("Preview", program: false, columns: columns)
+        bus("Program", program: true, columns: columns, stretchKeys: stretchKeys)
+        bus("Preview", program: false, columns: columns, stretchKeys: stretchKeys)
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 12) { transitions(vertical: wide); dsk }
             VStack(alignment: .leading) { transitions(vertical: false); dsk }
         }.disabled(!session.ready)
     }
-    private func bus(_ title: String, program: Bool, columns: Int) -> some View {
+    private func bus(_ title: String, program: Bool, columns: Int, stretchKeys: Bool) -> some View {
         let live = mixer.inputs.keys.filter { Int(mixer.inputs[$0]?.buses ?? 0) & (1 << bank) != 0 }.sorted()
         let ids = session.ready ? live : Array(1...8)
-        let layout = Array(repeating: GridItem(.flexible(minimum: 20, maximum: 64), spacing: 3), count: columns)
+        let column = GridItem(.flexible(minimum: 0, maximum: stretchKeys ? .infinity : 64), spacing: 3)
+        let layout = Array(repeating: column, count: columns)
         return VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: layout, alignment: .leading, spacing: 3) {
