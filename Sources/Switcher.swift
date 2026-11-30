@@ -264,7 +264,7 @@ struct Mixer {
                 effectReports[tag, default: [:]][i * 4 + Int(b[1])] = b
             }
         case "AMMO" where b.count >= 2:
-            audioMaster = AudioMaster(fairlight: false, gain: levelDB(Double(b.word(0)) / 32768))
+            audioMaster = AudioMaster(fairlight: false, gain: Self.levelDB(Double(b.word(0)) / 32768))
         case "FAMP" where b.count >= 16:
             audioMaster = AudioMaster(fairlight: true, gain: Double(signedLong(b, 12)) / 100)
         case "FDLv" where b.count >= 24:
@@ -276,7 +276,7 @@ struct Mixer {
             readClassicLevels(b)
         case "AMIP" where b.count >= 14:
             var c = AudioChannel(input: b.word(0), source: [], mode: Int(b[8]), supported: 7)
-            c.gainDB = levelDB(Double(b.word(10)) / 32768)
+            c.gainDB = Self.levelDB(Double(b.word(10)) / 32768)
             c.balance = signedWord(b, 12)
             channels[c.id] = c
         case "FASP" where b.count >= 50:
@@ -293,7 +293,7 @@ struct Mixer {
         }
     }
 
-    private func levelDB(_ amplitude: Double) -> Double {
+    private static func levelDB(_ amplitude: Double) -> Double {
         amplitude > 0 ? 20 * log10(amplitude) : -60
     }
 
@@ -303,7 +303,7 @@ struct Mixer {
         guard start + count * 16 <= b.count else { return }
         func channelLevel(_ offset: Int) -> Double {
             let raw = UInt32(b.word(offset)) << 16 | UInt32(b.word(offset + 2))
-            return levelDB(Double(raw) / 8388608)
+            return Self.levelDB(Double(raw) / 8388608)
         }
         masterLevel = StereoLevel(left: channelLevel(4), right: channelLevel(8))
         for row in 0..<count {
@@ -425,10 +425,10 @@ extension Mixer {
         case "CAMI" where b.count >= 10:
             let id = AudioChannel(input: b.word(2), source: [], mode: 0, supported: 0).id
             if b[0] & 1 != 0 { channels[id]?.mode = Int(b[4]) }
-            if b[0] & 2 != 0 { channels[id]?.gainDB = levelDB(Double(b.word(6)) / 32768) }
+            if b[0] & 2 != 0 { channels[id]?.gainDB = Self.levelDB(Double(b.word(6)) / 32768) }
             if b[0] & 4 != 0 { channels[id]?.balance = signedWord(b, 8) }
         case "CAMM" where b.count >= 4:
-            audioMaster?.gain = levelDB(Double(b.word(2)) / 32768)
+            audioMaster?.gain = Self.levelDB(Double(b.word(2)) / 32768)
         case "CClV" where b.count >= 8:
             read("ColV", [b[1], 0] + Array(b[2..<8]))
         case "MPSS" where b.count >= 5:
