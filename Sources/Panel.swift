@@ -11,6 +11,8 @@ struct Cap: View {
     var colour: Color = Color(white: 0.88)
     var fontSize: CGFloat = 12
     var options: (() -> Void)? = nil
+    var holdDuration: Double = 2
+    var fixedFont = false
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
 
@@ -18,7 +20,7 @@ struct Cap: View {
         if let options {
             face
                 .contentShape(Rectangle())
-                .gesture(LongPressGesture(minimumDuration: 2, maximumDistance: 10)
+                .gesture(LongPressGesture(minimumDuration: holdDuration, maximumDistance: 10)
                     .exclusively(before: TapGesture()).onEnded { result in
                         guard enabled else { return }
                         switch result {
@@ -49,7 +51,7 @@ struct Cap: View {
                                              center: .center, startRadius: 1, endRadius: 36)).padding(4)
                 Circle().strokeBorder(.white.opacity(0.62), lineWidth: 1).padding(4)
                 Text(title).font(.system(size: fontSize, weight: .bold)).foregroundStyle(.black)
-                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.65).padding(4)
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(fixedFont ? 1 : 0.65).padding(fixedFont ? 3 : 4)
             }
             if options != nil {
                 Image(systemName: "triangle.fill")
@@ -73,6 +75,7 @@ struct Panel: View {
     @State private var full = false
     @State private var picker = false
     @State private var sourceOptions: SourceOptions?
+    @State private var effectOptions: EffectOptions?
     @State private var page = "Switcher"
     @State private var bank = 0
     @State private var draft = ""
@@ -137,6 +140,9 @@ struct Panel: View {
         .sheet(isPresented: $picker) { connection }
         .sheet(item: $sourceOptions) { options in
             SourceOptionsSheet(options: options, session: session)
+        }
+        .sheet(item: $effectOptions) { options in
+            EffectOptionsSheet(options: options, session: session)
         }
         .alert("Transition Rate", isPresented: $showRateEditor) {
             TextField("Frames", text: $rateDraft).keyboardType(.numberPad)
@@ -377,7 +383,7 @@ struct Panel: View {
         let open: (() -> Void)? = options.map { item in { sourceOptions = item } }
         let label = title.hasPrefix("COL ") || title.hasPrefix("MP ") ? title.replacingOccurrences(of: " ", with: "\n") : title
         return Cap(title: label, colour: selected ? (program ? .red : .green) : Color(white: 0.88),
-                   fontSize: 9, options: open) {
+                   fontSize: 9, options: open, fixedFont: true) {
             session.command(program ? "CPgI" : "CPvI", [index, 0] + wordBytes(id))
         }
     }
@@ -419,7 +425,11 @@ struct Panel: View {
     private func layerKey(_ number: Int, keySize: CGFloat) -> some View {
         let mask = 1 << number
         let selected = me.layers & mask != 0
-        return transitionKey(number == 0 ? "BKGD" : "Key \(number)", keySize: keySize, lit: selected ? .yellow : nil) {
+        let open: (() -> Void)? = number == 0 ? nil : {
+            effectOptions = .key(bank: bank, key: number - 1)
+        }
+        return transitionKey(number == 0 ? "BKGD" : "Key \(number)", keySize: keySize,
+                             lit: selected ? .yellow : nil, options: open) {
             let layers = me.layers ^ mask
             if layers != 0 { session.command("CTTp", [2, index, 0, UInt8(layers)]) }
         }
@@ -435,7 +445,10 @@ struct Panel: View {
         transitionBox("Transition Style") {
             LazyVGrid(columns: transitionColumns(keySize: keySize), alignment: .leading) {
                 ForEach(TransitionStyle.allCases, id: \.self) { style in
-                    transitionKey(style.title, keySize: keySize, lit: style == me.style ? .yellow : nil) {
+                    let open: (() -> Void)? = style == .sting || style == .dve ? {
+                        effectOptions = .transition(bank: bank, style: style)
+                    } : nil
+                    transitionKey(style.title, keySize: keySize, lit: style == me.style ? .yellow : nil, options: open) {
                         session.command("CTTp", [1, index, style.rawValue, 0])
                     }
                     .accessibilityAddTraits(style == me.style ? .isSelected : [])
@@ -453,8 +466,9 @@ struct Panel: View {
         }
     }
 
-    private func transitionKey(_ title: String, keySize: CGFloat, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
-        Cap(title: title, colour: lit ?? Color(white: 0.88), fontSize: 9, action: action)
+    private func transitionKey(_ title: String, keySize: CGFloat, lit: Color? = nil,
+                               options: (() -> Void)? = nil, _ action: @escaping () -> Void) -> some View {
+        Cap(title: title, colour: lit ?? Color(white: 0.88), fontSize: 9, options: options, holdDuration: 3, action: action)
             .frame(width: keySize, height: keySize)
     }
 

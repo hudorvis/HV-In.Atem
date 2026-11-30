@@ -43,15 +43,7 @@ struct SourceOptionsSheet: View {
                     case .media1, .media2:
                         MediaSourceEditor(player: options.index, session: session)
                     case .superSource:
-                        let ids = session.mixer.boxes.keys.sorted().filter { $0 / 256 == options.index }
-                        if ids.isEmpty {
-                            Text("No SuperSource boxes available.").foregroundStyle(.secondary)
-                        }
-                        ForEach(ids, id: \.self) { id in
-                            if let box = session.mixer.boxes[id] {
-                                SuperSourceEditor(id: id, box: box, session: session)
-                            }
-                        }
+                        SuperSourceSettings(session: session)
                     }
                 }
             }
@@ -95,7 +87,7 @@ private struct ColourEditor: View {
     }
 }
 
-private struct NumberSlider: View {
+struct NumberSlider: View {
     let title: String
     @Binding var value: Int
     let range: ClosedRange<Int>
@@ -109,6 +101,49 @@ private struct NumberSlider: View {
                                   set: { value = Int($0) }),
                    in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
             .accessibilityLabel(title)
+        }
+    }
+}
+
+struct SuperSourceSettings: View {
+    @ObservedObject var session: Session
+    @State private var boxID = 0
+    private var ids: [Int] { session.mixer.boxes.keys.filter { $0 / 256 == 0 }.sorted() }
+    private var selected: Int? { ids.contains(boxID) ? boxID : ids.first }
+
+    var body: some View {
+        if let selected, let box = session.mixer.boxes[selected] {
+            Section("Layout") {
+                GeometryReader { geometry in
+                    let width = geometry.size.width
+                    let height = geometry.size.height
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5).fill(.black)
+                        ForEach(ids, id: \.self) { id in
+                            if let box = session.mixer.boxes[id], box.enabled {
+                                Text("\(id + 1) · \(session.mixer.inputs[box.source]?.name ?? String(box.source))")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(2)
+                                    .frame(width: width * CGFloat(box.size) / 1000,
+                                           height: height * CGFloat(box.size) / 1000)
+                                    .background((id == selected ? Color.yellow : Color.indigo).opacity(0.65))
+                                    .position(x: width * (0.5 + CGFloat(box.x) / 3200),
+                                              y: height * (0.5 - CGFloat(box.y) / 1800))
+                            }
+                        }
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(Color(white: 0.3))
+                    }
+                    .clipped()
+                }
+                .aspectRatio(16.0 / 9, contentMode: .fit)
+                .accessibilityLabel("SuperSource box layout")
+                Picker("Box", selection: Binding(get: { selected }, set: { boxID = $0 })) {
+                    ForEach(ids, id: \.self) { id in Text("Box \(id + 1)").tag(id) }
+                }.pickerStyle(.segmented)
+            }
+            SuperSourceEditor(id: selected, box: box, session: session).id(selected)
+        } else {
+            Text("No SuperSource boxes available.").foregroundStyle(.secondary)
         }
     }
 }
@@ -152,11 +187,6 @@ private struct SuperSourceEditor: View {
 private struct MediaSourceEditor: View {
     let player: Int
     @ObservedObject var session: Session
-    @State private var slot: Int?
-    @State private var photo: PhotosPickerItem?
-    @State private var preparing = false
-    @State private var error: String?
-
     var body: some View {
         Section("Loaded Stills") {
             let stills = session.mixer.stills
@@ -175,6 +205,24 @@ private struct MediaSourceEditor: View {
                 }
             }
         }
+        StillUploadControls(session: session)
+    }
+
+    private func slotName(_ id: Int) -> String {
+        let name = session.mixer.stills[id] ?? ""
+        return name.isEmpty ? "Still \(id + 1)" : "\(id + 1) · \(name)"
+    }
+
+}
+
+struct StillUploadControls: View {
+    @ObservedObject var session: Session
+    @State private var slot: Int?
+    @State private var photo: PhotosPickerItem?
+    @State private var preparing = false
+    @State private var error: String?
+
+    var body: some View {
         Section("Upload from Photos") {
             let empty = (0..<session.mixer.stillCount).filter { session.mixer.stills[$0] == nil }
             if session.demoMode {
@@ -198,11 +246,6 @@ private struct MediaSourceEditor: View {
             guard let item, let slot else { return }
             Task { await upload(item, to: slot) }
         }
-    }
-
-    private func slotName(_ id: Int) -> String {
-        let name = session.mixer.stills[id] ?? ""
-        return name.isEmpty ? "Still \(id + 1)" : "\(id + 1) · \(name)"
     }
 
     @MainActor private func upload(_ item: PhotosPickerItem, to slot: Int) async {

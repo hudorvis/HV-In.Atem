@@ -116,9 +116,32 @@ struct Bank {
     }
 }
 struct DSK { var tie = false, air = false }
+struct StereoLevel {
+    let left: Double
+    let right: Double
+}
+
+struct AudioMaster {
+    let fairlight: Bool
+    var gain: Double
+}
+
+func signedWord(_ b: Bytes, _ offset: Int) -> Int {
+    Int(Int16(bitPattern: UInt16(b.word(offset))))
+}
+
+func signedLong(_ b: Bytes, _ offset: Int) -> Int {
+    Int(Int32(bitPattern: UInt32(b.word(offset)) << 16 | UInt32(b.word(offset + 2))))
+}
+
+func longBytes(_ value: Int) -> Bytes { wordBytes(value >> 16) + wordBytes(value) }
+
 struct AudioChannel {
     var input: Int, source: Bytes, mode: Int, supported: Int
     var gainDB: Double = 0
+    var inputGain = 0
+    var balance = 0
+    var equalizer = false
     var id: String { "\(input)-\(source)" }
     var fairlight: Bool { !source.isEmpty }
 }
@@ -158,6 +181,10 @@ struct Mixer {
     var inputs: [Int: Input] = [:], banks: [Int: Bank] = [:], dsks: [Int: DSK] = [:]
     var aux: [Int: Int] = [:], windows: [Int: Int] = [:], macros: [Int: String] = [:]
     var channels: [String: AudioChannel] = [:]
+    var audioMaster: AudioMaster?
+    var masterLevel: StereoLevel?
+    var audioLevels: [String: StereoLevel] = [:]
+    var effectReports: [String: [Int: Bytes]] = [:]
     var stillCount = 0, players: [Int: Int] = [:]
     var streaming: Int?
     var boxes: [Int: SuperSourceBox] = [:]
@@ -197,10 +224,12 @@ struct Mixer {
         case "TrPr" where b.count >= 2:
             banks[i, default: Bank()].previewTransition = b[1] != 0
         case "TMxP", "TDpP", "TWpP", "TDvP":
+            if tag == "TDvP", b.count >= 17 { effectReports[tag, default: [:]][i] = b }
             if b.count >= 2, let style = TransitionStyle.allCases.first(where: { $0.ratePacket == tag }) {
                 banks[i, default: Bank()].rates[style] = Int(b[1])
             }
         case "TStP" where b.count >= 18:
+            effectReports[tag, default: [:]][i] = b
             banks[i, default: Bank()].stingerTiming = StingerTiming(
                 preroll: b.word(10), clipDuration: b.word(12), triggerPoint: b.word(14), mixRate: b.word(16))
         case "DskP" where b.count >= 2: dsks[i, default: DSK()].tie = b[1] != 0
@@ -229,20 +258,61 @@ struct Mixer {
                 size: b.word(offset + 8), cropped: b[offset + 10] != 0,
                 top: b.word(offset + 12), bottom: b.word(offset + 14),
                 left: b.word(offset + 16), right: b.word(offset + 18))
+        case "KeBP", "KeLm", "KeCk", "KePt", "KACk", "KeDV":
+            let minimum = ["KeBP": 20, "KeLm": 9, "KeCk": 11, "KePt": 15, "KACk": 12, "KeDV": 26]
+            if b.count >= (minimum[tag] ?? 20), i < 4, b[1] < 4 {
+                effectReports[tag, default: [:]][i * 4 + Int(b[1])] = b
+            }
+        case "AMMO" where b.count >= 2:
+            audioMaster = AudioMaster(fairlight: false, gain: levelDB(Double(b.word(0)) / 32768))
+        case "FAMP" where b.count >= 16:
+            audioMaster = AudioMaster(fairlight: true, gain: Double(signedLong(b, 12)) / 100)
+        case "FDLv" where b.count >= 24:
+            masterLevel = StereoLevel(left: Double(signedWord(b, 20)) / 100, right: Double(signedWord(b, 22)) / 100)
+        case "FMLv" where b.count >= 36:
+            let c = AudioChannel(input: b.word(8), source: Array(b[0..<8]), mode: 0, supported: 0)
+            audioLevels[c.id] = StereoLevel(left: Double(signedWord(b, 32)) / 100, right: Double(signedWord(b, 34)) / 100)
+        case "AMLv" where b.count >= 36:
+            readClassicLevels(b)
         case "AMIP" where b.count >= 14:
             var c = AudioChannel(input: b.word(0), source: [], mode: Int(b[8]), supported: 7)
-            c.gainDB = b.word(10) == 0 ? -60 : 20 * log10(Double(b.word(10)) / 32768)
+            c.gainDB = levelDB(Double(b.word(10)) / 32768)
+            c.balance = signedWord(b, 12)
             channels[c.id] = c
         case "FASP" where b.count >= 50:
             var c = AudioChannel(input: b.word(0), source: Array(b[8..<16]), mode: Int(b[49]), supported: Int(b[48]))
             let raw = UInt32(b.word(44)) << 16 | UInt32(b.word(46))
             c.gainDB = Double(Int32(bitPattern: raw)) / 100
+            c.inputGain = signedLong(b, 20)
+            c.balance = signedWord(b, 40)
+            c.equalizer = b[29] != 0
             channels[c.id] = c
         case "FASD" where b.count >= 16:
             channels.removeValue(forKey: AudioChannel(input: b.word(0), source: Array(b[8..<16]), mode: 0, supported: 0).id)
         default: break
         }
     }
+
+    private func levelDB(_ amplitude: Double) -> Double {
+        amplitude > 0 ? 20 * log10(amplitude) : -60
+    }
+
+    private mutating func readClassicLevels(_ b: Bytes) {
+        let count = b.word(0)
+        let start = (36 + count * 2 + 3) / 4 * 4
+        guard start + count * 16 <= b.count else { return }
+        func channelLevel(_ offset: Int) -> Double {
+            let raw = UInt32(b.word(offset)) << 16 | UInt32(b.word(offset + 2))
+            return levelDB(Double(raw) / 8388608)
+        }
+        masterLevel = StereoLevel(left: channelLevel(4), right: channelLevel(8))
+        for row in 0..<count {
+            let c = AudioChannel(input: b.word(36 + row * 2), source: [], mode: 0, supported: 0)
+            let offset = start + row * 16
+            audioLevels[c.id] = StereoLevel(left: channelLevel(offset), right: channelLevel(offset + 4))
+        }
+    }
+
 }
 
 
@@ -272,6 +342,20 @@ extension Mixer {
                 size: 500, cropped: false, top: 0, bottom: 0, left: 0, right: 0)
         }
         mixer.dsks = [0: DSK(), 1: DSK()]
+        mixer.audioMaster = AudioMaster(fairlight: false, gain: 0)
+        for input in 1...8 {
+            let channel = AudioChannel(input: input, source: [], mode: input == 1 ? 1 : 0, supported: 7)
+            mixer.channels[channel.id] = channel
+        }
+        for bank in 0..<4 {
+            for key in 0..<4 {
+                mixer.read("KeBP", [UInt8(bank), UInt8(key), 0, 0, 0, 0, 0, UInt8(key + 1)]
+                    + Bytes(repeating: 0, count: 12))
+                mixer.read("KeLm", [UInt8(bank), UInt8(key)] + Bytes(repeating: 0, count: 10))
+            }
+            mixer.read("TDvP", [UInt8(bank), 25, 25, 27] + Bytes(repeating: 0, count: 16))
+            mixer.read("TStP", [UInt8(bank), 1] + Bytes(repeating: 0, count: 10) + [0, 30, 0, 15, 0, 1])
+        }
         mixer.colours = [0: GeneratorColour(hue: 350, saturation: 900, luma: 500),
                          1: GeneratorColour(hue: 1950, saturation: 800, luma: 450)]
         mixer.stillCount = 8
@@ -307,9 +391,17 @@ extension Mixer {
         case "CTDp" where b.count >= 3:
             banks[Int(b[1])]?.rates[.dip] = Int(b[2])
         case "CTWp", "CTDv":
-            if b.count >= 4 { banks[Int(b[2])]?.rates[tag == "CTWp" ? .wipe : .dve] = Int(b[3]) }
+            if b.count >= 4, b[1] & 1 != 0 { banks[Int(b[2])]?.rates[tag == "CTWp" ? .wipe : .dve] = Int(b[3]) }
+            if tag == "CTDv", b.count >= 19, b[0] != 0 {
+                read("TDvP", [b[2]] + Array(b[3..<19]))
+            }
         case "CTSt" where b.count >= 16:
-            banks[Int(b[2])]?.stingerTiming?.clipDuration = b.word(14)
+            if b.count >= 20, b[0] & 1 != 0 {
+                read("TStP", [b[2]] + Array(b[3..<20]))
+            } else {
+                banks[Int(b[2])]?.stingerTiming?.clipDuration = b.word(14)
+                effectReports["TStP"]?[Int(b[2])]?.replaceSubrange(12..<14, with: b[14..<16])
+            }
         case "DCut":
             completeDemoTransition(index)
         case "CTPs" where b.count >= 4:
@@ -319,6 +411,24 @@ extension Mixer {
                 banks[index]?.updatePosition(active: false, remainingFrames: 0, handle: 0)
                 completeDemoTransition(index)
             }
+        case "CKTp" where b.count >= 4:
+            let id = Int(b[1]) * 4 + Int(b[2])
+            effectReports["KeBP"]?[id]?[2] = b[3]
+        case "CKeF", "CKeC":
+            if b.count >= 4 {
+                let id = Int(b[0]) * 4 + Int(b[1])
+                let offset = tag == "CKeF" ? 6 : 8
+                effectReports["KeBP"]?[id]?.replaceSubrange(offset..<(offset + 2), with: b[2..<4])
+            }
+        case "CKLm" where b.count >= 9:
+            read("KeLm", [b[1], b[2], b[3], 0] + Array(b[4..<9]))
+        case "CAMI" where b.count >= 10:
+            let id = AudioChannel(input: b.word(2), source: [], mode: 0, supported: 0).id
+            if b[0] & 1 != 0 { channels[id]?.mode = Int(b[4]) }
+            if b[0] & 2 != 0 { channels[id]?.gainDB = levelDB(Double(b.word(6)) / 32768) }
+            if b[0] & 4 != 0 { channels[id]?.balance = signedWord(b, 8) }
+        case "CAMM" where b.count >= 4:
+            audioMaster?.gain = levelDB(Double(b.word(2)) / 32768)
         case "CClV" where b.count >= 8:
             read("ColV", [b[1], 0] + Array(b[2..<8]))
         case "MPSS" where b.count >= 5:

@@ -31,35 +31,9 @@ struct Functions: View {
                     }
                 }
             case "Audio":
-                if m.channels.isEmpty { Text("No audio channels available.").foregroundStyle(.secondary) }
-                ForEach(m.channels.values.sorted { $0.id < $1.id }, id: \.id) { c in
-                    VStack(alignment: .leading) {
-                        Text(name(c.input) + (c.fairlight ? " · \(Int64(bitPattern: c.source.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }))" : ""))
-                        LevelFader(channel: c, session: session)
-                        HStack {
-                            ForEach(0..<3) { i in
-                                let value = c.fairlight ? 1 << i : i
-                                if !c.fairlight || c.supported & value != 0 {
-                                    Cap(title: ["OFF","ON","AFV"][i], colour: c.mode == value ? .yellow : Color(white: 0.88)) {
-                                        changeAudio(c, value: value)
-                                    }.frame(width: 48)
-                                }
-                            }
-                        }
-                    }.padding(8)
-                }
+                AudioMixerPage(session: session)
             case "Media":
-                if m.players.isEmpty { Text("No media players available.").foregroundStyle(.secondary) }
-                ForEach(m.players.keys.sorted(), id: \.self) { player in
-                    Text("Media Player \(player + 1)").font(.caption)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 52, maximum: 72))]) {
-                        ForEach(0..<m.stillCount, id: \.self) { slot in
-                            Cap(title: "Still \(slot + 1)", colour: m.players[player] == slot ? .yellow : Color(white: 0.88)) {
-                                session.command("MPSS", [3,UInt8(player),1,UInt8(slot),0,0,0,0])
-                            }
-                        }
-                    }
-                }
+                MediaPoolPage(session: session)
             case "Camera":
                 let inputs = m.inputs.keys.sorted().filter { (1..<255).contains($0) && m.inputs[$0]?.isExternal == true }
                 if inputs.isEmpty {
@@ -82,18 +56,7 @@ struct Functions: View {
                     }
                 }
             case "SuperSource":
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))]) {
-                    ForEach(m.boxes.keys.sorted(), id: \.self) { id in
-                        if let box = m.boxes[id] {
-                        let on = box.enabled
-                        Button("SS \(id / 256 + 1) · Box \(id % 256 + 1)\non air: \(on ? "On" : "Off")") {
-                            var changed = box
-                            changed.enabled.toggle()
-                            session.command("CSBP", changed.command(id: id, modern: m.modern, fields: 1))
-                        }.frame(maxWidth: .infinity, minHeight: 64).background(on ? Color.green.opacity(0.5) : Color(white: 0.14))
-                        }
-                    }
-                }
+                SuperSourceSettings(session: session)
             case "Streaming":
                 if let state = m.streaming {
                     let running = state & 4 != 0
@@ -113,46 +76,6 @@ struct Functions: View {
             ForEach(m.inputs.keys.sorted().filter { (m.inputs[$0]?.routes ?? 0) & mask != 0 }, id: \.self) { id in Button(name(id)) { action(id) } }
         } label: {
             HStack { Text(title); Spacer(); Text(name(current)); Image(systemName: "chevron.down") }.padding(12).background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 6))
-        }
-    }
-    private func changeAudio(_ c: AudioChannel, value: Int) {
-        var b = Bytes(repeating: 0, count: c.fairlight ? 48 : 12)
-        b.replaceSubrange(2..<4, with: wordBytes(c.input))
-        b[0] = 1
-        if c.fairlight {
-            b.replaceSubrange(8..<16, with: c.source)
-            b[44] = UInt8(value)
-        } else { b[4] = UInt8(value) }
-        session.command(c.fairlight ? "CFSP" : "CAMI", b)
-    }
-}
-
-private struct LevelFader: View {
-    let channel: AudioChannel
-    let session: Session
-    @State private var editing: Double?
-    private var value: Double { editing ?? min(6, max(-60, channel.gainDB)) }
-    var body: some View {
-        HStack {
-            Slider(value: Binding(get: { value }, set: { editing = $0 }), in: -60...6, step: 0.5) { Text("Channel level") } onEditingChanged: { dragging in
-                if !dragging, let gain = editing {
-                    var b = Bytes(repeating: 0, count: channel.fairlight ? 48 : 12)
-                    b.replaceSubrange(2..<4, with: wordBytes(channel.input))
-                    if channel.fairlight {
-                        b[1] = 128
-                        b.replaceSubrange(8..<16, with: channel.source)
-                        let scaled = Int(gain * 100)
-                        b.replaceSubrange(40..<44, with: wordBytes(scaled >> 16) + wordBytes(scaled))
-                    } else {
-                        b[0] = 2
-                        let raw = gain <= -60 ? 0 : min(65535, Int(pow(10, gain / 20) * 32768))
-                        b.replaceSubrange(6..<8, with: wordBytes(raw))
-                    }
-                    session.command(channel.fairlight ? "CFSP" : "CAMI", b)
-                    editing = nil
-                }
-            }
-            Text(String(format: "%.1f dB", value)).monospacedDigit().font(.caption)
         }
     }
 }
