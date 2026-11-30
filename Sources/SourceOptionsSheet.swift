@@ -177,7 +177,9 @@ private struct MediaSourceEditor: View {
         }
         Section("Upload from Photos") {
             let empty = (0..<session.mixer.stillCount).filter { session.mixer.stills[$0] == nil }
-            if empty.isEmpty {
+            if session.demoMode {
+                Text("Connect to an ATEM to upload photos.").foregroundStyle(.secondary)
+            } else if empty.isEmpty {
                 Text("No empty still slots.").foregroundStyle(.secondary)
             } else {
                 Picker("Empty Slot", selection: $slot) {

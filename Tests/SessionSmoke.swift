@@ -4,6 +4,7 @@ import Foundation
 @main enum SessionSmoke {
     static func main() {
         verifyTransitionPackets()
+        verifyDemoMode()
         let session = Session()
         session.connect("127.0.0.1")
         var sent = false
@@ -28,6 +29,27 @@ import Foundation
         }
         fatalError("No switcher feedback: \(session.status)")
     }
+    private static func verifyDemoMode() {
+        let session = Session()
+        session.setDemoMode(true)
+        precondition(session.demoMode && session.ready && !session.canDisconnect)
+        session.connect("127.0.0.1")
+        precondition(session.demoMode && !session.canDisconnect)
+        session.command("CPvI", [0, 0, 0, 4])
+        session.command("DCut", [0, 0, 0, 0])
+        precondition(session.mixer.banks[0]?.program == 4)
+        session.command("DAut", [0, 0, 0, 0])
+        precondition(session.mixer.banks[0]?.autoTransitionActive == true)
+        let deadline = Date().addingTimeInterval(2)
+        while session.mixer.banks[0]?.autoTransitionActive == true && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        precondition(session.mixer.banks[0]?.program == 1)
+        session.setDemoMode(false)
+        precondition(!session.demoMode && !session.ready && session.mixer.banks.isEmpty)
+        print("Offline demo Cut, Auto and exit passed")
+    }
+
     private static func verifyTransitionPackets() {
         var mixer = Mixer()
         mixer.read("KeOn", [2, 3, 1])

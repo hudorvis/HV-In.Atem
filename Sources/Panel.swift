@@ -155,7 +155,7 @@ struct Panel: View {
         .onChange(of: awake, initial: true) { _, value in UIApplication.shared.isIdleTimerDisabled = value && phase == .active }
         .onChange(of: phase) { _, value in
             UIApplication.shared.isIdleTimerDisabled = awake && value == .active
-            if value == .background { session.close() }
+            if value == .background && !session.demoMode { session.close() }
         }
         .onChange(of: session.ready) { _, ready in
             if ready { bank = mixer.banks.keys.min() ?? 0 }
@@ -223,7 +223,7 @@ struct Panel: View {
             }.frame(height: 44).padding(.horizontal, 44)
             HStack {
                 Button(action: choose) {
-                    HStack(spacing: 6) { Circle().fill(session.ready ? Color.green : Color.red).frame(width: 7, height: 7); Text(session.status).lineLimit(1) }.frame(minHeight: 34)
+                    HStack(spacing: 6) { Circle().fill(session.demoMode ? Color.yellow : session.ready ? Color.green : Color.red).frame(width: 7, height: 7); Text(session.status).lineLimit(1) }.frame(minHeight: 34)
                 }
                 Spacer(minLength: 12)
                 Button(action: choose) {
@@ -249,7 +249,9 @@ struct Panel: View {
                 }
 
                 Section("Automatic Connection") {
-                    if discovery.switchers.isEmpty {
+                    if session.demoMode {
+                        Text("Turn off Demo Mode to find switchers.").foregroundStyle(.secondary)
+                    } else if discovery.switchers.isEmpty {
                         Text(discovery.status).foregroundStyle(.secondary)
                     }
                     ForEach(discovery.switchers) { device in
@@ -269,8 +271,10 @@ struct Panel: View {
                     }
                 }
 
+                .disabled(session.demoMode)
+
                 Section("Manual Connection") {
-                    if automaticEndpoint == nil && session.ready {
+                    if automaticEndpoint == nil && session.ready && !session.demoMode {
                         Label(mixer.name.isEmpty ? host : mixer.name, systemImage: "checkmark")
                             .foregroundStyle(Color.accentColor)
                     }
@@ -283,9 +287,21 @@ struct Panel: View {
                     Button("Connect") { connect(to: draft) }
                         .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .disabled(session.demoMode)
+
+                Section {
+                    Toggle("Demo Mode", isOn: Binding(get: { session.demoMode }, set: { enabled in
+                        session.setDemoMode(enabled)
+                        automaticEndpoint = nil
+                        bank = 0
+                    }))
+                }
             }
             .listStyle(.insetGrouped)
-            .onAppear { discovery.start() }
+            .onChange(of: session.demoMode, initial: true) { _, enabled in
+                if enabled { discovery.stop() }
+                else { discovery.start() }
+            }
             .onDisappear { discovery.stop() }
             .navigationTitle("ATEM Switchers")
             .navigationBarTitleDisplayMode(.inline)
@@ -300,7 +316,7 @@ struct Panel: View {
 
     private func connect(to address: String) {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !session.demoMode, !trimmed.isEmpty else { return }
         host = trimmed
         automaticEndpoint = nil
         session.connect(trimmed)
@@ -311,9 +327,9 @@ struct Panel: View {
         bus("Program", program: true, columns: columns, keySize: keySize)
         bus("Preview", program: false, columns: columns, keySize: keySize)
         Group {
-            transitionStyle(keySize: keySize)
-            transitions(keySize: keySize)
             nextTransition(keySize: keySize)
+            transitions(keySize: keySize)
+            transitionStyle(keySize: keySize)
             dsk
         }
         .disabled(!session.ready)

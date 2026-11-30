@@ -10,7 +10,10 @@ final class Session: ObservableObject {
     var uploadInProgress: Bool { transfer != nil }
     private var transfer: StillTransfer?
     private var transferID: UInt16 = 0
-    var ready: Bool { status == "Connected" }
+    @Published private(set) var demoMode = false
+    var ready: Bool { demoMode || status == "Connected" }
+    private var demoTimer: Timer?
+    private var demoTransitions: [Int: (start: TimeInterval, frames: Int)] = [:]
     var canDisconnect: Bool { link != nil }
     private var link: NWConnection?
     private var remoteID: Int?, last = 0, next = 1
@@ -19,7 +22,21 @@ final class Session: ObservableObject {
     private struct Sent { var bytes: Bytes; var time: Date; var tries: Int }
     private var pending: [Int: Sent] = [:]
 
+    func setDemoMode(_ enabled: Bool) {
+        guard enabled != demoMode else { return }
+        close()
+        if enabled {
+            mixer = Mixer.demoSwitcher()
+            status = "Demo Mode"
+            demoMode = true
+        }
+    }
+
     func close(_ reason: String = "Disconnected") {
+        demoTimer?.invalidate()
+        demoTimer = nil
+        demoTransitions.removeAll()
+        demoMode = false
         if transfer != nil { finishUpload("Upload interrupted.") }
         connectionID = UUID()
         timer?.invalidate()
@@ -36,11 +53,13 @@ final class Session: ObservableObject {
         status = reason
     }
     func connect(_ host: String) {
+        guard !demoMode else { return }
         guard !host.isEmpty else { close(); return }
         connect(to: .hostPort(host: NWEndpoint.Host(host), port: 9910))
     }
 
     func connect(to endpoint: NWEndpoint) {
+        guard !demoMode else { return }
         close()
         let c = NWConnection(to: endpoint, using: .udp)
         link = c
@@ -88,6 +107,10 @@ final class Session: ObservableObject {
         wordBytes((flags << 11) | size) + wordBytes(remoteID ?? 0) + Bytes(repeating: 0, count: 8)
     }
     func command(_ tag: String, _ payload: Bytes) {
+        if demoMode {
+            demoCommand(tag, payload)
+            return
+        }
         guard ready, tag.utf8.count == 4, pending.count < 64 else { return }
         let id = next
         next = (id + 1) % 32768
@@ -97,6 +120,44 @@ final class Session: ObservableObject {
         pending[id] = Sent(bytes: p, time: Date(), tries: 0)
         send(p)
     }
+    private func demoCommand(_ tag: String, _ payload: Bytes) {
+        guard let first = payload.first else { return }
+        let bank = Int(first)
+        if tag == "DAut", let state = mixer.banks[bank], demoTransitions[bank] == nil {
+            let frames = max(1, state.transitionRate ?? 25)
+            let now = ProcessInfo.processInfo.systemUptime
+            demoTransitions[bank] = (now, frames)
+            mixer.banks[bank]?.updatePosition(active: true, remainingFrames: frames, handle: 0)
+            if demoTimer == nil {
+                demoTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                    self?.advanceDemoTransitions()
+                }
+            }
+        } else if demoTransitions[bank] == nil || (tag != "DCut" && tag != "CTPs") {
+            mixer.applyDemoCommand(tag, payload)
+        }
+    }
+
+    private func advanceDemoTransitions() {
+        let now = ProcessInfo.processInfo.systemUptime
+        for (bank, transition) in demoTransitions {
+            let elapsed = Int((now - transition.start) * 30)
+            let remaining = transition.frames - elapsed
+            if remaining > 0 {
+                mixer.banks[bank]?.updatePosition(active: true, remainingFrames: remaining,
+                                                   handle: elapsed * 10000 / transition.frames)
+            } else {
+                mixer.banks[bank]?.updatePosition(active: false, remainingFrames: 0, handle: 0)
+                mixer.completeDemoTransition(bank)
+                demoTransitions[bank] = nil
+            }
+        }
+        if demoTransitions.isEmpty {
+            demoTimer?.invalidate()
+            demoTimer = nil
+        }
+    }
+
     private func receive(_ c: NWConnection) {
         c.receiveMessage { [weak self, weak c] data, _, _, error in
             guard let self, let c, self.link === c else { return }
@@ -164,7 +225,7 @@ final class Session: ObservableObject {
     }
     func uploadStill(_ frame: StillFrame, slot: Int, mode: Int, connection: UUID) {
         guard transfer == nil else { return }
-        guard ready, connection == connectionID, mixer.videoMode == mode,
+        guard ready, !demoMode, connection == connectionID, mixer.videoMode == mode,
               (0..<mixer.stillCount).contains(slot), mixer.stills[slot] == nil else {
             uploadMessage = "The connection, video mode or still slot changed. Select an empty slot and try again."
             return

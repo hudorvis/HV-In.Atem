@@ -244,3 +244,96 @@ struct Mixer {
         }
     }
 }
+
+
+extension Mixer {
+    static func demoSwitcher() -> Mixer {
+        var mixer = Mixer()
+        mixer.name = "Demo Switcher"
+        mixer.modern = true
+        mixer.videoMode = 12
+        for id in 1...8 {
+            mixer.inputs[id] = Input(name: "CAM \(id)", buses: 15, routes: 8, isExternal: true)
+        }
+        for utility in utilitySources {
+            mixer.inputs[utility.id] = Input(name: utility.title, buses: 15, routes: 8)
+        }
+        for id in 0..<4 {
+            var bank = Bank()
+            bank.program = 1
+            bank.preview = 2
+            bank.keys = 4
+            bank.keyOnAir = [0: false, 1: false, 2: false, 3: false]
+            bank.rates = [.mix: 25, .dip: 25, .wipe: 25, .dve: 25]
+            bank.stingerTiming = StingerTiming(preroll: 0, clipDuration: 30, triggerPoint: 15, mixRate: 1)
+            mixer.banks[id] = bank
+            mixer.boxes[id] = SuperSourceBox(enabled: true, source: id + 1,
+                x: id.isMultiple(of: 2) ? -800 : 800, y: id < 2 ? 450 : -450,
+                size: 500, cropped: false, top: 0, bottom: 0, left: 0, right: 0)
+        }
+        mixer.dsks = [0: DSK(), 1: DSK()]
+        mixer.colours = [0: GeneratorColour(hue: 350, saturation: 900, luma: 500),
+                         1: GeneratorColour(hue: 1950, saturation: 800, luma: 450)]
+        mixer.stillCount = 8
+        mixer.players = [0: 0, 1: 1]
+        mixer.stills = [0: "Demo Title", 1: "Demo Slate"]
+        return mixer
+    }
+
+    mutating func completeDemoTransition(_ id: Int) {
+        guard var bank = banks[id], !bank.previewTransition else { return }
+        if bank.layers & 1 != 0 {
+            let previous = bank.program
+            bank.program = bank.preview
+            bank.preview = previous
+        }
+        for key in 0..<bank.keys where bank.layers & (1 << (key + 1)) != 0 {
+            bank.keyOnAir[key] = !(bank.keyOnAir[key] ?? false)
+        }
+        banks[id] = bank
+    }
+
+    mutating func applyDemoCommand(_ tag: String, _ b: Bytes) {
+        guard let first = b.first else { return }
+        let index = Int(first)
+        switch tag {
+        case "CPgI", "CPvI", "CTPr", "CKOn", "CTMx", "CDsT", "CDsL":
+            let reports = ["CPgI": "PrgI", "CPvI": "PrvI", "CTPr": "TrPr", "CKOn": "KeOn",
+                           "CTMx": "TMxP", "CDsT": "DskP", "CDsL": "DskS"]
+            if let report = reports[tag] { read(report, b) }
+        case "CTTp" where b.count >= 4:
+            if b[0] & 1 != 0, let style = TransitionStyle(rawValue: b[2]) { banks[Int(b[1])]?.style = style }
+            if b[0] & 2 != 0 { banks[Int(b[1])]?.layers = Int(b[3]) }
+        case "CTDp" where b.count >= 3:
+            banks[Int(b[1])]?.rates[.dip] = Int(b[2])
+        case "CTWp", "CTDv":
+            if b.count >= 4 { banks[Int(b[2])]?.rates[tag == "CTWp" ? .wipe : .dve] = Int(b[3]) }
+        case "CTSt" where b.count >= 16:
+            banks[Int(b[2])]?.stingerTiming?.clipDuration = b.word(14)
+        case "DCut":
+            completeDemoTransition(index)
+        case "CTPs" where b.count >= 4:
+            let position = b.word(2)
+            banks[index]?.updatePosition(active: true, remainingFrames: 0, handle: position)
+            if position == 10000 {
+                banks[index]?.updatePosition(active: false, remainingFrames: 0, handle: 0)
+                completeDemoTransition(index)
+            }
+        case "CClV" where b.count >= 8:
+            read("ColV", [b[1], 0] + Array(b[2..<8]))
+        case "MPSS" where b.count >= 5:
+            read("MPCE", Array(b[1..<5]))
+        case "CSBP" where b.count == 24:
+            let id = Int(b[2]) * 256 + Int(b[3])
+            guard let existing = boxes[id] else { return }
+            if b.word(0) == 1 {
+                var box = existing
+                box.enabled = b[4] != 0
+                boxes[id] = box
+            } else {
+                read("SSBP", [b[2], b[3], b[4], 0] + Array(b[6..<24]))
+            }
+        default: break
+        }
+    }
+}

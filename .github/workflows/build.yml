@@ -1,5 +1,5 @@
 name: In.Atem
-run-name: v26.11.30.02
+run-name: v26.11.30.03
 on: [push, workflow_dispatch]
 jobs:
   ios:
@@ -24,7 +24,7 @@ jobs:
           ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/In.Atem.app In.Atem-simulator.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: In.Atem-v26.11.30.02-simulator
+          name: In.Atem-v26.11.30.03-simulator
           path: In.Atem-simulator.zip
       - name: Launch application in an iPhone simulator
         timeout-minutes: 8
