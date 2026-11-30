@@ -84,15 +84,14 @@ struct Functions: View {
             case "SuperSource":
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))]) {
                     ForEach(m.boxes.keys.sorted(), id: \.self) { id in
-                        let on = m.boxes[id] == true
+                        if let box = m.boxes[id] {
+                        let on = box.enabled
                         Button("SS \(id / 256 + 1) · Box \(id % 256 + 1)\non air: \(on ? "On" : "Off")") {
-                            var b = Bytes(repeating: 0, count: 24)
-                            b[1] = 1
-                            if m.modern { b[2] = UInt8(id / 256) }
-                            b[m.modern ? 3 : 2] = UInt8(id % 256)
-                            b[m.modern ? 4 : 3] = on ? 0 : 1
-                            session.command("CSBP", b)
+                            var changed = box
+                            changed.enabled.toggle()
+                            session.command("CSBP", changed.command(id: id, modern: m.modern, fields: 1))
                         }.frame(maxWidth: .infinity, minHeight: 64).background(on ? Color.green.opacity(0.5) : Color(white: 0.14))
+                        }
                     }
                 }
             case "Streaming":

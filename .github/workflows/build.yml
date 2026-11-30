@@ -1,5 +1,5 @@
 name: In.Atem
-run-name: v26.11.30.01
+run-name: v26.11.30.02
 on: [push, workflow_dispatch]
 jobs:
   ios:
@@ -12,7 +12,7 @@ jobs:
           xcodegen generate
       - name: Verify local switcher session
         run: |
-          swiftc Sources/Switcher.swift Sources/Session.swift Tests/SessionSmoke.swift -o "$RUNNER_TEMP/session-smoke"
+          swiftc Sources/Switcher.swift Sources/Session.swift Sources/StillFrame.swift Tests/SessionSmoke.swift -o "$RUNNER_TEMP/session-smoke"
           python3 Tests/switcher_fixture.py &
           peer=$!
           sleep 1
@@ -24,7 +24,7 @@ jobs:
           ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/In.Atem.app In.Atem-simulator.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: In.Atem-v26.11.30.01-simulator
+          name: In.Atem-v26.11.30.02-simulator
           path: In.Atem-simulator.zip
       - name: Launch application in an iPhone simulator
         timeout-minutes: 8

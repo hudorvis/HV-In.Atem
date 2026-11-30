@@ -9,21 +9,59 @@ import UIKit
 struct Cap: View {
     let title: String
     var colour: Color = Color(white: 0.88)
+    var fontSize: CGFloat = 12
+    var options: (() -> Void)? = nil
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
-    var body: some View {
-        Button(action: action) {
+
+    @ViewBuilder var body: some View {
+        if let options {
+            face
+                .contentShape(Rectangle())
+                .gesture(LongPressGesture(minimumDuration: 2, maximumDistance: 10)
+                    .exclusively(before: TapGesture()).onEnded { result in
+                        guard enabled else { return }
+                        switch result {
+                        case .first(true): options()
+                        case .second: action()
+                        default: break
+                        }
+                    })
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title.replacingOccurrences(of: "\n", with: " "))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { if enabled { action() } }
+                .accessibilityAction(named: Text("Open options")) { if enabled { options() } }
+        } else {
+            Button(action: action) { face }.buttonStyle(.plain)
+        }
+    }
+
+    private var face: some View {
+        ZStack(alignment: .topTrailing) {
             ZStack {
                 RoundedRectangle(cornerRadius: 4).fill(.black)
-                RoundedRectangle(cornerRadius: 3).fill(LinearGradient(colors: [.white.opacity(0.8), colour, .black.opacity(0.8)], startPoint: .topLeading, endPoint: .bottomTrailing)).padding(2)
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(LinearGradient(colors: [.white.opacity(0.8), colour, .black.opacity(0.8)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing)).padding(2)
                 RoundedRectangle(cornerRadius: 2).fill(colour).padding(5)
-                Circle().fill(RadialGradient(colors: [colour.opacity(0.95), colour, .black.opacity(0.17)], center: .center, startRadius: 1, endRadius: 36)).padding(4)
+                Circle().fill(RadialGradient(colors: [colour.opacity(0.95), colour, .black.opacity(0.17)],
+                                             center: .center, startRadius: 1, endRadius: 36)).padding(4)
                 Circle().strokeBorder(.white.opacity(0.62), lineWidth: 1).padding(4)
-                Text(title).font(.system(size: 12, weight: .bold)).foregroundStyle(.black)
+                Text(title).font(.system(size: fontSize, weight: .bold)).foregroundStyle(.black)
                     .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.65).padding(4)
             }
-            .aspectRatio(1, contentMode: .fit).opacity(enabled ? 1 : 0.48)
-        }.buttonStyle(.plain)
+            if options != nil {
+                Image(systemName: "triangle.fill")
+                    .font(.system(size: 6))
+                    .rotationEffect(.degrees(45))
+                    .foregroundStyle(.black.opacity(0.65))
+                    .padding(5)
+                    .accessibilityHidden(true)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .opacity(enabled ? 1 : 0.48)
     }
 }
 
@@ -34,6 +72,7 @@ struct Panel: View {
     @AppStorage("keepAwake") private var awake = true
     @State private var full = false
     @State private var picker = false
+    @State private var sourceOptions: SourceOptions?
     @State private var page = "Switcher"
     @State private var bank = 0
     @State private var draft = ""
@@ -61,6 +100,10 @@ struct Panel: View {
             let landscape = geo.size.width > geo.size.height
             let isPhone = UIDevice.current.userInterfaceIdiom == .phone
             let columns = isPhone ? (landscape ? 16 : 8) : (landscape ? 8 : 4)
+            let widthColumns = max(columns, Mixer.utilitySources.count)
+            let inset: CGFloat = full ? 18 : 40
+            let keySize = max(1, min(isPhone ? CGFloat.infinity : 64,
+                                     (geo.size.width - inset - CGFloat((widthColumns - 1) * 3)) / CGFloat(widthColumns)))
             VStack(spacing: full ? 4 : 8) {
                 if !full { header }
                 if full {
@@ -75,7 +118,7 @@ struct Panel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: full ? 5 : 10) {
                         if selected == "Switcher" {
-                            switcher(columns: columns, stretchKeys: isPhone)
+                            switcher(columns: columns, keySize: keySize)
                         } else {
                             Functions(page: selected, session: session)
                         }
@@ -92,6 +135,9 @@ struct Panel: View {
         }
         .buttonStyle(.plain).background(Color(white: 0.035).ignoresSafeArea())
         .sheet(isPresented: $picker) { connection }
+        .sheet(item: $sourceOptions) { options in
+            SourceOptionsSheet(options: options, session: session)
+        }
         .alert("Transition Rate", isPresented: $showRateEditor) {
             TextField("Frames", text: $rateDraft).keyboardType(.numberPad)
             Button("Cancel", role: .cancel) {}
@@ -261,24 +307,24 @@ struct Panel: View {
         picker = false
     }
 
-    @ViewBuilder private func switcher(columns: Int, stretchKeys: Bool) -> some View {
-        bus("Program", program: true, columns: columns, stretchKeys: stretchKeys)
-        bus("Preview", program: false, columns: columns, stretchKeys: stretchKeys)
+    @ViewBuilder private func switcher(columns: Int, keySize: CGFloat) -> some View {
+        bus("Program", program: true, columns: columns, keySize: keySize)
+        bus("Preview", program: false, columns: columns, keySize: keySize)
         Group {
-            transitionStyle
-            transitions
-            nextTransition
+            transitionStyle(keySize: keySize)
+            transitions(keySize: keySize)
+            nextTransition(keySize: keySize)
             dsk
         }
         .disabled(!session.ready)
     }
-    private func bus(_ title: String, program: Bool, columns: Int, stretchKeys: Bool) -> some View {
+    private func bus(_ title: String, program: Bool, columns: Int, keySize: CGFloat) -> some View {
         let available = mixer.sourceIDs(forBank: bank)
         let numbered = session.ready ? available.filter { mixer.inputs[$0]?.isExternal == true } : Array(1...8)
         let other = available.filter { id in
             mixer.inputs[id]?.isExternal != true && !Mixer.utilitySources.contains { $0.id == id }
         }
-        let column = GridItem(.flexible(minimum: 0, maximum: stretchKeys ? .infinity : 64), spacing: 3)
+        let column = GridItem(.fixed(keySize), spacing: 3)
         let layout = Array(repeating: column, count: columns)
         let utilityLayout = Array(repeating: column, count: max(columns, Mixer.utilitySources.count))
 
@@ -311,7 +357,11 @@ struct Panel: View {
 
     private func sourceKey(_ id: Int, title: String, program: Bool) -> some View {
         let selected = (program ? me.program : me.preview) == id
-        return Cap(title: title, colour: selected ? (program ? .red : .green) : Color(white: 0.88)) {
+        let options = SourceOptions(source: id)
+        let open: (() -> Void)? = options.map { item in { sourceOptions = item } }
+        let label = title.hasPrefix("COL ") || title.hasPrefix("MP ") ? title.replacingOccurrences(of: " ", with: "\n") : title
+        return Cap(title: label, colour: selected ? (program ? .red : .green) : Color(white: 0.88),
+                   fontSize: 9, options: open) {
             session.command(program ? "CPgI" : "CPvI", [index, 0] + wordBytes(id))
         }
     }
@@ -329,31 +379,31 @@ struct Panel: View {
         .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private var nextTransition: some View {
+    private func nextTransition(keySize: CGFloat) -> some View {
         transitionBox("Next Transition") {
-            HStack(alignment: .bottom, spacing: 5) {
-                layerKey(0)
+            HStack(alignment: .bottom, spacing: 3) {
+                layerKey(0, keySize: keySize)
                 ForEach(1...4, id: \.self) { number in
                     let keyIndex = number - 1
                     let onAir = me.keyOnAir[keyIndex] ?? false
-                    VStack(spacing: 5) {
-                        transitionKey("On Air", lit: onAir ? .red : nil) {
+                    VStack(spacing: 3) {
+                        transitionKey("On Air", keySize: keySize, lit: onAir ? .red : nil) {
                             session.command("CKOn", [index, UInt8(keyIndex), onAir ? 0 : 1, 0])
                         }
                         .accessibilityLabel("Key \(number) On Air")
                         .accessibilityValue(onAir ? "On" : "Off")
                         .disabled(number > me.keys || me.keyOnAir[keyIndex] == nil)
-                        layerKey(number)
+                        layerKey(number, keySize: keySize)
                     }
                 }
             }
         }
     }
 
-    private func layerKey(_ number: Int) -> some View {
+    private func layerKey(_ number: Int, keySize: CGFloat) -> some View {
         let mask = 1 << number
         let selected = me.layers & mask != 0
-        return transitionKey(number == 0 ? "BKGD" : "Key \(number)", lit: selected ? .yellow : nil) {
+        return transitionKey(number == 0 ? "BKGD" : "Key \(number)", keySize: keySize, lit: selected ? .yellow : nil) {
             let layers = me.layers ^ mask
             if layers != 0 { session.command("CTTp", [2, index, 0, UInt8(layers)]) }
         }
@@ -361,15 +411,15 @@ struct Panel: View {
         .disabled(number > me.keys)
     }
 
-    private var transitionColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(minimum: 0, maximum: full ? 48 : 56), spacing: 5), count: 5)
+    private func transitionColumns(keySize: CGFloat) -> [GridItem] {
+        Array(repeating: GridItem(.fixed(keySize), spacing: 3), count: 5)
     }
 
-    private var transitionStyle: some View {
+    private func transitionStyle(keySize: CGFloat) -> some View {
         transitionBox("Transition Style") {
-            LazyVGrid(columns: transitionColumns, alignment: .leading) {
+            LazyVGrid(columns: transitionColumns(keySize: keySize), alignment: .leading) {
                 ForEach(TransitionStyle.allCases, id: \.self) { style in
-                    transitionKey(style.title, lit: style == me.style ? .yellow : nil) {
+                    transitionKey(style.title, keySize: keySize, lit: style == me.style ? .yellow : nil) {
                         session.command("CTTp", [1, index, style.rawValue, 0])
                     }
                     .accessibilityAddTraits(style == me.style ? .isSelected : [])
@@ -387,10 +437,9 @@ struct Panel: View {
         }
     }
 
-    private func transitionKey(_ title: String, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
-        Cap(title: title, colour: lit ?? Color(white: 0.88), action: action)
-            .frame(maxWidth: full ? 48 : 56, maxHeight: full ? 48 : 56)
-            .frame(maxWidth: .infinity)
+    private func transitionKey(_ title: String, keySize: CGFloat, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
+        Cap(title: title, colour: lit ?? Color(white: 0.88), fontSize: 9, action: action)
+            .frame(width: keySize, height: keySize)
     }
 
     private var editedRateCommand: (tag: String, payload: Bytes)? {
@@ -398,16 +447,16 @@ struct Panel: View {
         return me.rateCommand(bank: index, frames: frames)
     }
 
-    private var transitions: some View {
+    private func transitions(keySize: CGFloat) -> some View {
         transitionBox("Transitions") {
-            LazyVGrid(columns: transitionColumns, alignment: .leading) {
-                transitionKey("Prev Trans", lit: me.previewTransition ? .yellow : nil) {
+            LazyVGrid(columns: transitionColumns(keySize: keySize), alignment: .leading) {
+                transitionKey("Prev Trans", keySize: keySize, lit: me.previewTransition ? .yellow : nil) {
                     session.command("CTPr", [index, me.previewTransition ? 0 : 1, 0, 0])
                 }
                 .accessibilityValue(me.previewTransition ? "On" : "Off")
                 Color.clear.frame(height: 1).accessibilityHidden(true)
-                transitionKey("Cut") { session.command("DCut", [index, 0, 0, 0]) }
-                transitionKey("Auto", lit: me.autoTransitionActive ? .red : nil) {
+                transitionKey("Cut", keySize: keySize) { session.command("DCut", [index, 0, 0, 0]) }
+                transitionKey("Auto", keySize: keySize, lit: me.autoTransitionActive ? .red : nil) {
                     session.command("DAut", [index, 0, 0, 0])
                 }
                 Button {

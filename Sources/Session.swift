@@ -4,6 +4,12 @@ import Network
 final class Session: ObservableObject {
     @Published var mixer = Mixer()
     @Published private(set) var status = "Disconnected"
+    @Published private(set) var uploadProgress = 0.0
+    @Published private(set) var uploadMessage: String?
+    private(set) var connectionID = UUID()
+    var uploadInProgress: Bool { transfer != nil }
+    private var transfer: StillTransfer?
+    private var transferID: UInt16 = 0
     var ready: Bool { status == "Connected" }
     var canDisconnect: Bool { link != nil }
     private var link: NWConnection?
@@ -14,6 +20,8 @@ final class Session: ObservableObject {
     private var pending: [Int: Sent] = [:]
 
     func close(_ reason: String = "Disconnected") {
+        if transfer != nil { finishUpload("Upload interrupted.") }
+        connectionID = UUID()
         timer?.invalidate()
         timer = nil
         let old = link
@@ -53,6 +61,10 @@ final class Session: ObservableObject {
     }
     private func tick() {
         if Date().timeIntervalSince(seen) > 5 { close("Connection timed out"); return }
+        if let transfer, Date().timeIntervalSince(transfer.activity) > 12 {
+            finishUpload("Media pool upload timed out.")
+        }
+        drainUpload()
         for id in pending.keys.sorted() {
             if let packet = pending[id], Date().timeIntervalSince(packet.time) > 0.25 { retry(id) }
         }
@@ -118,6 +130,7 @@ final class Session: ObservableObject {
         if flags & 16 != 0 {
             let acknowledged = p.word(4)
             pending = pending.filter { ((acknowledged - $0.key + 32768) % 32768) >= 16384 }
+            drainUpload()
         }
         if flags & 8 != 0 {
             let start = p.word(6)
@@ -141,11 +154,128 @@ final class Session: ObservableObject {
             let size = p.word(index)
             guard size >= 8, index + size <= p.count else { close("Invalid state"); return }
             let tag = p.label(index + 4, 4)
-            mixer.read(tag, Array(p[(index + 8)..<(index + size)]))
+            let body = Array(p[(index + 8)..<(index + size)])
+            if !handleUpload(tag, body) { mixer.read(tag, body) }
             if tag == "InCm" { status = "Connected" }
             index += size
         }
         last = id
         ack()
+    }
+    func uploadStill(_ frame: StillFrame, slot: Int, mode: Int, connection: UUID) {
+        guard transfer == nil else { return }
+        guard ready, connection == connectionID, mixer.videoMode == mode,
+              (0..<mixer.stillCount).contains(slot), mixer.stills[slot] == nil else {
+            uploadMessage = "The connection, video mode or still slot changed. Select an empty slot and try again."
+            return
+        }
+        transferID &+= 1
+        transfer = StillTransfer(id: Int(transferID), slot: slot, mode: mode, frame: frame)
+        uploadProgress = 0
+        uploadMessage = "Waiting for the media pool…"
+        command("LOCK", [0, 0, 1, 0])
+    }
+
+    private func handleUpload(_ tag: String, _ body: Bytes) -> Bool {
+        switch tag {
+        case "LKOB" where body.count >= 2 && body.word(0) == 0:
+            guard let transfer else {
+                command("LOCK", [0, 0, 0, 0])
+                return true
+            }
+            guard !transfer.locked else { return true }
+            transfer.locked = true
+            guard mixer.stills[transfer.slot] == nil, mixer.videoMode == transfer.mode else {
+                finishUpload("The still slot or video mode changed during upload.")
+                return true
+            }
+            transfer.activity = Date()
+            let size = wordBytes(transfer.frame.rawSize >> 16) + wordBytes(transfer.frame.rawSize)
+            let request = wordBytes(transfer.id) + [0, 0, 0, 0] + wordBytes(transfer.slot)
+            command("FTSD", request + size + [0, 1, 0, 0])
+        case "LKST" where body.count >= 3 && body.word(0) == 0:
+            if body[2] == 0, transfer?.locked == true { finishUpload("The ATEM released the media pool lock.") }
+        case "FTCD" where body.count >= 10:
+            guard let transfer, transfer.locked, transfer.id == body.word(0) else { return true }
+            let size = min(body.word(6), 2000) / 8 * 8
+            guard size >= 24 else { finishUpload("The ATEM requested an invalid upload block."); return true }
+            transfer.budgets.append(StillTransfer.Budget(size: size, count: body.word(8)))
+            transfer.activity = Date()
+            uploadMessage = "Uploading to Still \(transfer.slot + 1)…"
+            drainUpload()
+        case "FTDC" where body.count >= 2:
+            if let transfer, transfer.id == body.word(0), transfer.offset == transfer.frame.encoded.count {
+                finishUpload("Uploaded to Still \(transfer.slot + 1).", complete: true)
+            }
+        case "FTDE" where body.count >= 3:
+            if transfer?.id == body.word(0) { finishUpload("The ATEM declined the upload (code \(body[2])).") }
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func drainUpload() {
+        guard let transfer, transfer.locked, !transfer.budgets.isEmpty, pending.count < 32 else { return }
+        if !transfer.descriptionSent {
+            var description = Bytes(repeating: 0, count: 212)
+            description.replaceSubrange(0..<2, with: wordBytes(transfer.id))
+            let name = Array("iPhone Still \(transfer.slot + 1)".utf8)
+            description.replaceSubrange(2..<(2 + name.count), with: name)
+            description.replaceSubrange(194..<210, with: transfer.frame.hash)
+            command("FTFD", description)
+            transfer.descriptionSent = true
+        }
+        let encoded = transfer.frame.encoded
+        while pending.count < 32 && !transfer.budgets.isEmpty && transfer.offset < encoded.count {
+            if transfer.budgets[0].count == 0 {
+                transfer.budgets.removeFirst()
+                continue
+            }
+            let offset = transfer.offset
+            var end = min(encoded.count, offset + transfer.budgets[0].size)
+            if end < encoded.count {
+                if transfer.isMarker(at: end - 8) { end -= 8 }
+                else if transfer.isMarker(at: end - 16) { end -= 16 }
+            }
+            let header = wordBytes(transfer.id) + wordBytes(end - offset)
+            command("FTDa", header + Array(encoded[offset..<end]))
+            transfer.offset = end
+            transfer.budgets[0].count -= 1
+        }
+        uploadProgress = Double(transfer.offset) / Double(encoded.count)
+    }
+
+    private func finishUpload(_ message: String, complete: Bool = false) {
+        let hadLock = transfer?.locked == true
+        transfer = nil
+        if hadLock { command("LOCK", [0, 0, 0, 0]) }
+        uploadProgress = complete ? 1 : 0
+        uploadMessage = message
+    }
+
+}
+
+private final class StillTransfer {
+    struct Budget { let size: Int; var count: Int }
+    let id: Int
+    let slot: Int
+    let mode: Int
+    let frame: StillFrame
+    var locked = false
+    var activity = Date()
+    var descriptionSent = false
+    var offset = 0
+    var budgets: [Budget] = []
+
+    init(id: Int, slot: Int, mode: Int, frame: StillFrame) {
+        self.id = id
+        self.slot = slot
+        self.mode = mode
+        self.frame = frame
+    }
+
+    func isMarker(at index: Int) -> Bool {
+        frame.encoded[index..<(index + 8)].allSatisfy { $0 == 0xfe }
     }
 }

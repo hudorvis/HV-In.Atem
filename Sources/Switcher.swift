@@ -122,6 +122,37 @@ struct AudioChannel {
     var id: String { "\(input)-\(source)" }
     var fairlight: Bool { !source.isEmpty }
 }
+struct GeneratorColour {
+    var hue: Int
+    var saturation: Int
+    var luma: Int
+
+    var payload: Bytes { wordBytes(hue) + wordBytes(saturation) + wordBytes(luma) }
+}
+
+struct SuperSourceBox {
+    var enabled: Bool
+    var source: Int
+    var x: Int
+    var y: Int
+    var size: Int
+    var cropped: Bool
+    var top: Int
+    var bottom: Int
+    var left: Int
+    var right: Int
+
+    func command(id: Int, modern: Bool, fields: Int = 0x3ff) -> Bytes {
+        let header: Bytes = modern
+            ? [UInt8(id / 256), UInt8(id % 256), enabled ? 1 : 0, 0]
+            : [UInt8(id % 256), enabled ? 1 : 0]
+        let position = wordBytes(source) + wordBytes(x) + wordBytes(y) + wordBytes(size)
+        let crop: Bytes = [cropped ? 1 : 0, 0] + wordBytes(top) + wordBytes(bottom) + wordBytes(left) + wordBytes(right)
+        let payload = wordBytes(fields) + header + position + crop
+        return payload + Bytes(repeating: 0, count: 24 - payload.count)
+    }
+}
+
 struct Mixer {
     var name = ""
     var inputs: [Int: Input] = [:], banks: [Int: Bank] = [:], dsks: [Int: DSK] = [:]
@@ -129,7 +160,10 @@ struct Mixer {
     var channels: [String: AudioChannel] = [:]
     var stillCount = 0, players: [Int: Int] = [:]
     var streaming: Int?
-    var boxes: [Int: Bool] = [:]
+    var boxes: [Int: SuperSourceBox] = [:]
+    var colours: [Int: GeneratorColour] = [:]
+    var stills: [Int: String] = [:]
+    var videoMode: Int?
     var modern = false
     static let utilitySources: [(id: Int, title: String)] = [
         (1000, "BARS"), (0, "BLK"), (2001, "COL 1"), (2002, "COL 2"),
@@ -178,9 +212,23 @@ struct Mixer {
             macros[n] = b[2] == 0 ? nil : b.label(8, b.word(4))
         case "_mpl" where b.count >= 2: stillCount = i
         case "MPCE" where b.count >= 4: players[i] = b[1] == 1 ? Int(b[2]) : -1
+        case "MPfe" where b.count >= 24 && i == 0:
+            let slot = b.word(2)
+            stills[slot] = b[4] == 1 ? b.label(24, Int(b[23])) : nil
+        case "VidM" where !b.isEmpty: videoMode = i
+        case "ColV" where b.count >= 8:
+            colours[i] = GeneratorColour(hue: b.word(2), saturation: b.word(4), luma: b.word(6))
         case "StRS" where b.count >= 2: streaming = b.word(0)
-        case "SSBP" where b.count >= 12:
-            boxes[modern ? i * 256 + Int(b[1]) : i] = b[modern ? 2 : 1] != 0
+        case "SSBP" where b.count >= (modern ? 22 : 20):
+            let offset = modern ? 2 : 0
+            let id = modern ? i * 256 + Int(b[1]) : i
+            boxes[id] = SuperSourceBox(
+                enabled: b[modern ? 2 : 1] != 0, source: b.word(offset + 2),
+                x: Int(Int16(bitPattern: UInt16(b.word(offset + 4)))),
+                y: Int(Int16(bitPattern: UInt16(b.word(offset + 6)))),
+                size: b.word(offset + 8), cropped: b[offset + 10] != 0,
+                top: b.word(offset + 12), bottom: b.word(offset + 14),
+                left: b.word(offset + 16), right: b.word(offset + 18))
         case "AMIP" where b.count >= 14:
             var c = AudioChannel(input: b.word(0), source: [], mode: Int(b[8]), supported: 7)
             c.gainDB = b.word(10) == 0 ? -60 : 20 * log10(Double(b.word(10)) / 32768)
