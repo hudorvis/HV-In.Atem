@@ -14,6 +14,8 @@ import Foundation
             if !sent {
                 precondition(session.mixer.name == "Fixture ATEM")
                 precondition(session.mixer.inputs[2]?.name == "CAM2")
+                precondition(session.mixer.sourceIDs(forBank: 0) == [2])
+                precondition(session.mixer.sourceIDs(forBank: 1).isEmpty)
                 precondition(session.mixer.banks[0]?.preview == 1)
                 session.command("CPvI", [0,0,0,2])
                 sent = true

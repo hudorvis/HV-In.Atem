@@ -131,6 +131,16 @@ struct Mixer {
     var streaming: Int?
     var boxes: [Int: Bool] = [:]
     var modern = false
+    static let utilitySources: [(id: Int, title: String)] = [
+        (1000, "BARS"), (0, "BLK"), (2001, "COL 1"), (2002, "COL 2"),
+        (3010, "MP 1"), (3020, "MP 2"), (6000, "SSRC")
+    ]
+
+    func sourceIDs(forBank bank: Int) -> [Int] {
+        let mask = 1 << bank
+        return inputs.keys.filter { id in Int(inputs[id]?.buses ?? 0) & mask != 0 }.sorted()
+    }
+
     mutating func read(_ tag: String, _ b: Bytes) {
         let i = Int(b.first ?? 0)
         switch tag {

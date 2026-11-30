@@ -60,15 +60,20 @@ struct Panel: View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             let isPhone = UIDevice.current.userInterfaceIdiom == .phone
-            let columns = isPhone ? (landscape ? 12 : 6) : (landscape ? 8 : 4)
-            VStack(spacing: full && landscape ? 0 : 8) {
-                if !(full && landscape) { header.opacity(full ? 0 : 1).allowsHitTesting(!full).accessibilityHidden(full) }
-                if selected == "Switcher" {
+            let columns = isPhone ? (landscape ? 16 : 8) : (landscape ? 8 : 4)
+            VStack(spacing: full ? 4 : 8) {
+                if !full { header }
+                if full {
+                    HStack(spacing: 6) {
+                        if selected == "Switcher" { bankTabs }
+                        else { Spacer() }
+                        fullScreenButton
+                    }
+                } else if selected == "Switcher" {
                     bankTabs
-                        .padding(.trailing, full && landscape ? 44 : 0)
                 }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: full ? 5 : 10) {
                         if selected == "Switcher" {
                             switcher(columns: columns, stretchKeys: isPhone)
                         } else {
@@ -77,17 +82,13 @@ struct Panel: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.trailing, full && landscape ? 44 : 0)
-            }.padding(full && landscape ? 4 : 12)
+            }.padding(full ? 4 : 12)
         }
         .overlay(alignment: .topLeading) {
             if !full { pageMenu.padding(12) }
         }
         .overlay(alignment: .topTrailing) {
-            Button { full.toggle() } label: {
-                Image(systemName: full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .frame(width: 44, height: 44)
-            }.padding(full ? 4 : 12).accessibilityLabel(full ? "Exit full screen" : "Full screen")
+            if !full { fullScreenButton.padding(12) }
         }
         .buttonStyle(.plain).background(Color(white: 0.035).ignoresSafeArea())
         .sheet(isPresented: $picker) { connection }
@@ -138,6 +139,15 @@ struct Panel: View {
         }
     }
 
+    private var fullScreenButton: some View {
+        Button { full.toggle() } label: {
+            Image(systemName: full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .frame(width: 44, height: full ? 32 : 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(full ? "Exit full screen" : "Full screen")
+    }
+
     private var bankTabs: some View {
         HStack(spacing: 4) {
             ForEach(0..<4) { number in
@@ -145,7 +155,8 @@ struct Panel: View {
                 Button { bank = number } label: {
                     Text("ME \(number + 1)")
                         .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 22)
                         .background(bank == number ? Color(white: 0.24) : Color(white: 0.11),
                                     in: RoundedRectangle(cornerRadius: 6))
                         .opacity(available ? 1 : 0.45)
@@ -254,38 +265,66 @@ struct Panel: View {
         bus("Program", program: true, columns: columns, stretchKeys: stretchKeys)
         bus("Preview", program: false, columns: columns, stretchKeys: stretchKeys)
         Group {
-            nextTransition
             transitionStyle
             transitions
+            nextTransition
             dsk
         }
         .disabled(!session.ready)
     }
     private func bus(_ title: String, program: Bool, columns: Int, stretchKeys: Bool) -> some View {
-        let live = mixer.inputs.keys.filter { Int(mixer.inputs[$0]?.buses ?? 0) & (1 << bank) != 0 }.sorted()
-        let ids = session.ready ? live : Array(1...8)
+        let available = mixer.sourceIDs(forBank: bank)
+        let numbered = session.ready ? available.filter { mixer.inputs[$0]?.isExternal == true } : Array(1...8)
+        let other = available.filter { id in
+            mixer.inputs[id]?.isExternal != true && !Mixer.utilitySources.contains { $0.id == id }
+        }
         let column = GridItem(.flexible(minimum: 0, maximum: stretchKeys ? .infinity : 64), spacing: 3)
         let layout = Array(repeating: column, count: columns)
+        let utilityLayout = Array(repeating: column, count: max(columns, Mixer.utilitySources.count))
+
         return VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: layout, alignment: .leading, spacing: 3) {
-                ForEach(ids, id: \.self) { id in
-                    Cap(title: mixer.inputs[id]?.name ?? String(id), colour: (program ? me.program : me.preview) == id ? (program ? .red : .green) : Color(white: 0.88)) {
-                        session.command(program ? "CPgI" : "CPvI", [index,0] + wordBytes(id))
+                ForEach(numbered, id: \.self) { id in
+                    sourceKey(id, title: mixer.inputs[id]?.name ?? String(id), program: program)
+                }
+            }
+            LazyVGrid(columns: utilityLayout, alignment: .leading, spacing: 3) {
+                ForEach(Mixer.utilitySources, id: \.id) { source in
+                    sourceKey(source.id, title: source.title, program: program)
+                        .disabled(!available.contains(source.id))
+                }
+            }
+            if !other.isEmpty {
+                LazyVGrid(columns: layout, alignment: .leading, spacing: 3) {
+                    ForEach(other, id: \.self) { id in
+                        sourceKey(id, title: mixer.inputs[id]?.name ?? String(id), program: program)
                     }
                 }
-            }.disabled(!session.ready)
-        }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .disabled(!session.ready)
+        .padding(full ? 5 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 6))
     }
+
+    private func sourceKey(_ id: Int, title: String, program: Bool) -> some View {
+        let selected = (program ? me.program : me.preview) == id
+        return Cap(title: title, colour: selected ? (program ? .red : .green) : Color(white: 0.88)) {
+            session.command(program ? "CPgI" : "CPvI", [index, 0] + wordBytes(id))
+        }
+    }
+
     private func key(_ title: String, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
         Cap(title: title, colour: lit ?? Color(white: 0.88), action: action).frame(width: 46, height: 46)
     }
     private func transitionBox<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: full ? 4 : 8) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             content()
         }
-        .padding(8)
+        .padding(full ? 5 : 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 6))
     }
@@ -322,9 +361,13 @@ struct Panel: View {
         .disabled(number > me.keys)
     }
 
+    private var transitionColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0, maximum: full ? 48 : 56), spacing: 5), count: 5)
+    }
+
     private var transitionStyle: some View {
         transitionBox("Transition Style") {
-            HStack(spacing: 5) {
+            LazyVGrid(columns: transitionColumns, alignment: .leading) {
                 ForEach(TransitionStyle.allCases, id: \.self) { style in
                     transitionKey(style.title, lit: style == me.style ? .yellow : nil) {
                         session.command("CTTp", [1, index, style.rawValue, 0])
@@ -346,7 +389,7 @@ struct Panel: View {
 
     private func transitionKey(_ title: String, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
         Cap(title: title, colour: lit ?? Color(white: 0.88), action: action)
-            .frame(maxWidth: 56, maxHeight: 56)
+            .frame(maxWidth: full ? 48 : 56, maxHeight: full ? 48 : 56)
             .frame(maxWidth: .infinity)
     }
 
@@ -357,11 +400,12 @@ struct Panel: View {
 
     private var transitions: some View {
         transitionBox("Transitions") {
-            HStack(spacing: 5) {
+            LazyVGrid(columns: transitionColumns, alignment: .leading) {
                 transitionKey("Prev Trans", lit: me.previewTransition ? .yellow : nil) {
                     session.command("CTPr", [index, me.previewTransition ? 0 : 1, 0, 0])
                 }
                 .accessibilityValue(me.previewTransition ? "On" : "Off")
+                Color.clear.frame(height: 1).accessibilityHidden(true)
                 transitionKey("Cut") { session.command("DCut", [index, 0, 0, 0]) }
                 transitionKey("Auto", lit: me.autoTransitionActive ? .red : nil) {
                     session.command("DAut", [index, 0, 0, 0])
@@ -372,17 +416,22 @@ struct Panel: View {
                     showRateEditor = true
                 } label: {
                     VStack(spacing: 3) {
-                        Text("Trans Rate").font(.caption)
-                        Text(me.transitionRate.map { "\($0) frames" } ?? "—").monospacedDigit()
+                        Text("Trans Rate").font(.caption2)
+                        Text(me.transitionRate.map { String($0) } ?? "—")
+                            .font(.system(.caption, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .background(.black, in: RoundedRectangle(cornerRadius: 4))
                     }
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Color(white: 0.19), in: RoundedRectangle(cornerRadius: 6))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, minHeight: 36)
                 }
+                .accessibilityValue(me.transitionRate.map { "\($0) frames" } ?? "Unavailable")
                 .disabled(me.rateRange == nil)
             }
-            Text("T-Bar").font(.caption)
-            TransitionBar(position: me.displayedPosition) { displayPosition in
+            TransitionBar(position: me.displayedPosition, compact: full) { displayPosition in
                 let position = me.protocolPosition(for: displayPosition)
                 session.command("CTPs", [index, 0] + wordBytes(position))
             }
@@ -408,6 +457,7 @@ struct Panel: View {
 
 private struct TransitionBar: View {
     let position: Int
+    let compact: Bool
     let send: (Int) -> Void
     @State private var dragged: Int?
     @State private var lastSent: Int?
@@ -448,25 +498,42 @@ private struct TransitionBar: View {
     var body: some View {
         slider
             .opacity(0.02)
-            .frame(height: 44)
+            .frame(height: compact ? 38 : 50)
             .overlay {
                 GeometryReader { geometry in
-                    let thumb: CGFloat = 24
+                    let thumb: CGFloat = compact ? 27 : 32
                     let travel = max(0, geometry.size.width - thumb)
                     let fraction = CGFloat(dragged ?? position) / 10000
+                    let segmentCount = max(12, Int(travel / 12))
                     ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color(white: 0.28))
-                            .frame(height: 5)
-                            .padding(.horizontal, thumb / 2)
+                        VStack(spacing: 7) {
+                            Capsule().fill(.black.opacity(0.45)).frame(height: 3)
+                            HStack(spacing: 0) {
+                                ForEach(0..<segmentCount, id: \.self) { segment in
+                                    let level = min(1, max(0, fraction * CGFloat(segmentCount) - CGFloat(segment)))
+                                    Capsule()
+                                        .fill(Color(white: 0.30))
+                                        .overlay {
+                                            Capsule().fill(Color.green).opacity(Double(level))
+                                        }
+                                        .shadow(color: Color.green.opacity(Double(level) * 0.5), radius: 3)
+                                        .frame(width: 4, height: 13)
+                                        .frame(maxWidth: .infinity)
+                                }
+                            }
+                            Capsule().fill(.black.opacity(0.45)).frame(height: 3)
+                        }
+                        .padding(.horizontal, thumb / 2)
+
                         Circle()
-                            .fill(Color(white: 0.9))
+                            .fill(Color(white: 0.92))
                             .frame(width: thumb, height: thumb)
+                            .shadow(color: .black.opacity(0.7), radius: 3, y: 2)
                             .offset(x: travel * fraction)
-                            .animation(dragged == nil && !reduceMotion ? .linear(duration: 0.055) : nil,
-                                       value: position)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .animation(dragged == nil && !reduceMotion ? .linear(duration: 0.055) : nil,
+                               value: position)
                 }
                 .opacity(enabled ? 1 : 0.7)
                 .allowsHitTesting(false)
